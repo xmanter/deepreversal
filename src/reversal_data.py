@@ -200,6 +200,35 @@ class _Limiter:
             time.sleep(delay)
 
 
+def trim_frame(frame: pd.DataFrame, max_bars: Optional[int] = None) -> pd.DataFrame:
+    """只保留最近 max_bars 根 K 线。"""
+    if frame is None or frame.empty or not max_bars or len(frame) <= max_bars:
+        return frame
+    return (
+        frame.sort_values("date")
+        .tail(int(max_bars))
+        .reset_index(drop=True)
+    )
+
+
+def trim_cache(root: str | Path, max_bars: int = 260, verbose: bool = False) -> int:
+    """把现有缓存裁剪到最近 max_bars 根，返回被裁剪的股票数。"""
+    daily = Path(root) / "daily"
+    changed = 0
+    for path in daily.glob("*.pkl"):
+        try:
+            old = pd.read_pickle(path)
+        except Exception:  # noqa: BLE001
+            continue
+        if old is None or old.empty or len(old) <= max_bars:
+            continue
+        trim_frame(old, max_bars).to_pickle(path)
+        changed += 1
+    if verbose:
+        logger.info("裁剪缓存：%d 只 -> %d 根", changed, max_bars)
+    return changed
+
+
 def download_all(
     codes: Sequence[str],
     out_dir: str | Path,
@@ -212,6 +241,7 @@ def download_all(
     refresh_days: int = 5,
     min_bars: int = 200,
     incremental: bool = False,
+    max_bars: Optional[int] = None,
 ) -> Dict[str, int]:
     """批量下载并缓存。``incremental=True`` 时只补最后一根之后的数据。"""
     root = Path(out_dir)
@@ -232,6 +262,9 @@ def download_all(
                 old = pd.read_pickle(path)
                 if not old.empty:
                     last_date = pd.to_datetime(old["date"]).max()
+                if old is not None and not old.empty and max_bars and len(old) > max_bars:
+                    old = trim_frame(old, max_bars)
+                    old.to_pickle(path)
                 if (
                     not incremental
                     and old is not None
@@ -265,6 +298,7 @@ def download_all(
                 .sort_values("date")
                 .reset_index(drop=True)
             )
+        frame = trim_frame(frame, max_bars)
         frame.to_pickle(path)
         return "ok"
 

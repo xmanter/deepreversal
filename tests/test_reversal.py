@@ -16,6 +16,7 @@ from src.reversal import (
     find_divergences,
     find_prev_top,
 )
+from src.reversal_data import trim_frame
 from src.structure import Fractal
 
 
@@ -42,6 +43,14 @@ def test_hist_is_dif_minus_dea():
     data = add_indicators(frame, ReversalConfig())
     assert np.allclose(data["hist"], data["dif"] - data["dea"])
     assert data["atr"].iloc[-1] > 0
+
+
+def test_trim_frame_keeps_last_260_bars():
+    frame = make_frame([10 + i * 0.01 for i in range(300)])
+    trimmed = trim_frame(frame, 260)
+    assert len(trimmed) == 260
+    assert trimmed["date"].iloc[0] == frame["date"].iloc[40]
+    assert trimmed["date"].iloc[-1] == frame["date"].iloc[-1]
 
 
 def test_log_macd_uses_log_close():

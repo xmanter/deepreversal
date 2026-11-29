@@ -26,21 +26,39 @@ sys.path.insert(0, str(ROOT))
 
 from scan_reversal import build_meta, scan  # noqa: E402
 from src.reversal import ReversalConfig  # noqa: E402
-from src.reversal_data import download_all, fetch_kline, fetch_universe  # noqa: E402
+from src.reversal_data import (  # noqa: E402
+    download_all,
+    fetch_kline,
+    fetch_universe,
+    load_cache,
+    trim_cache,
+)
 from src.watchlist import build_groups  # noqa: E402
 
 DATA = ROOT / "data" / "reversal"
 OUT = ROOT / "out" / "reversal"
 
 
-def has_new_bar(day: str, wait_minutes: int = 0) -> bool:
-    """用 600519 探测当天 K 线是否已经发布；避免周末/节假日空跑 5000 次请求。"""
+def needs_update(root: Path, day: str, wait_minutes: int = 0) -> bool:
+    """判断是否需要更新：优先补缓存落后，其次等当天 K 线发布。
+
+    - 缓存最后日期 < 市场最后日期：立即补，哪怕今天是周末/节假日；
+    - 缓存已是最新、但当天 K 线还没发布：最多等 wait_minutes；
+    - 缓存已是最新、当天 K 线已发布：不需要更新。
+    """
     deadline = time.time() + max(0, wait_minutes) * 60
     while True:
         try:
-            frame = fetch_kline("600519", day, day, market=1, retries=2)
+            beg = (pd.Timestamp(day) - pd.Timedelta(days=10)).strftime("%Y%m%d")
+            frame = fetch_kline("600519", beg, day, market=1, retries=2)
             if not frame.empty:
-                return True
+                market_last = pd.to_datetime(frame["date"]).max()
+                cache = load_cache("600519", root)
+                cache_last = pd.to_datetime(cache["date"]).max() if not cache.empty else None
+                if cache_last is None or cache_last < market_last:
+                    return True
+                if market_last >= pd.Timestamp(day):
+                    return False
         except Exception as exc:  # noqa: BLE001
             print(f"探测 {day} K线失败：{exc}", flush=True)
         if time.time() >= deadline:
@@ -64,8 +82,10 @@ def update_data(workers: int, root: Path, end: str) -> None:
         interval=0.03,
         incremental=True,
         refresh_days=0,
+        max_bars=260,
     )
     print(f"行情更新：{stats}", flush=True)
+    trim_cache(root, 260, verbose=True)
     build_meta(root)
 
 
@@ -171,11 +191,13 @@ def main() -> int:
             if today.weekday() >= 5:
                 print(f"{today:%Y-%m-%d} 周末，跳过更新", flush=True)
                 return 0
-            if not has_new_bar(end, args.wait_minutes):
-                print(f"{today:%Y-%m-%d} 没有当天 K 线（节假日或数据未发布），跳过更新", flush=True)
+            if not needs_update(root, end, args.wait_minutes):
+                print(f"{today:%Y-%m-%d} 缓存已最新且没有当天 K 线，跳过更新", flush=True)
                 return 0
         update_data(args.workers, root, end)
 
+    # --no-update 也执行一次裁剪，保证历史遗留缓存遵守 260 根上限
+    trim_cache(root, 260, verbose=True)
     cfg = ReversalConfig()
     signals, diags, stats = scan(cfg, root=root, out_dir=out, progress=True)
     groups = build_groups(diags, stats["market_date"], watch_days=15)

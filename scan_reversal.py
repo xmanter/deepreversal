@@ -629,6 +629,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             universe["code"].tolist(), DATA, args.beg, args.end,
             markets=dict(zip(universe["code"], universe["market"])),
             workers=args.workers, interval=args.interval,
+            max_bars=260,
         )
         print(f"下载完成：{stats}")
         meta = build_meta(DATA)

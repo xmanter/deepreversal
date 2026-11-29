@@ -90,6 +90,17 @@ out/reversal/<交易日>/groups.md
 out/reversal/latest -> <交易日>       # 网页读取的稳定入口
 ```
 
+### 数据保留与补数
+
+- `data/reversal/daily/<code>.pkl` 每只股票**最多保留最近 260 根 K 线**；
+  增量合并后自动 `tail(260)`，超出的最早数据直接裁掉。
+- 每日更新不是只看“今天有没有新 K 线”：先比较缓存最后日期和市场最后日期。
+  **只要缓存落后，就从最后成功日期 +1 开始补齐**，哪怕今天是周末/节假日；
+  缓存已最新、只是当天 K 线未发布时才等待或跳过。
+- 服务器重启由 `reversal-catchup.service` 在开机后检查一次：
+  缓存落后就补，已最新就跳过。
+- 回测用的 `data/reversal_3y` 是单独的 3 年数据目录，不受 260 根裁剪影响。
+
 ### 3. 打开网页
 
 ```bash
@@ -176,6 +187,33 @@ WantedBy=timers.target
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now deepreversal-daily.timer
+```
+
+开机补数服务（可选但推荐）：
+
+```ini
+# /etc/systemd/system/deepreversal-catchup.service
+[Unit]
+Description=DeepReversal catch-up missed K-lines on boot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/apps/deepreversal
+Environment=TZ=Asia/Shanghai
+ExecStart=/home/ubuntu/apps/deepreversal/.venv/bin/python daily_reversal.py \
+  --workers 8 --skip-if-no-new --wait-minutes 0
+TimeoutStartSec=1800
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now deepreversal-catchup.service
 ```
 
 `--skip-if-no-new` 会先用 600519 探测当天是否已有 K 线：周末、节假日、数据未发布时直接跳过，
