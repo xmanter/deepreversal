@@ -398,7 +398,12 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(urlparse(self.path).path)
         if path == "/api/health":
             counts = self.payload.counts
-            self._json({"ok": True, "date": self.payload.date, **counts})
+            self._json({
+                "ok": True,
+                "date": self.payload.date,
+                "generated_at": self.payload.data.get("generated_at"),
+                **counts,
+            })
             return
         if path == "/api/groups":
             self._json(self.payload.list_payload())

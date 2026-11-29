@@ -106,7 +106,9 @@ python web_reversal/server.py --port 8765
 - H0、摆动点、连续背离、底分型、顶分型、收回线标注；
 - 十字线、tooltip、KLineCharts 自带的滚轮缩放和拖拽平移；
 - 侧栏直接解释两组含义：**待收回 = 底分型已确认、等收盘站上顶线**，
-  **已收回 = 已站上顶线、观察 15 个交易日**。
+  **已收回 = 已站上顶线、观察 15 个交易日**；
+- 页面每分钟检查一次 `/api/health`，发现数据日期/生成时间变化后自动重载列表和当前股票，
+  已打开的标签页不需要手动刷新。
 
 `web_reversal/server.py` 只读 `out/reversal/latest/groups.json`，文件更新后 API 会自动重载，
 不需要重启。KLineCharts 使用本地 vendor 文件，不依赖 CDN。

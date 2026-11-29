@@ -22,6 +22,9 @@
     groups: { pending: [], triggered: [] },
     counts: { pending: 0, triggered: 0, new_today: 0 },
     tab: "all",
+    date: null,
+    generatedAt: null,
+    refreshing: false,
     filtered: [],
     currentIndex: -1,
     detail: null,
@@ -851,6 +854,50 @@
     selectStock(state.list[next].code);
   }
 
+  // ------------------------------------------------------------ refresh
+
+  function applyGroups(data) {
+    state.groups = {
+      pending: data.pending || [],
+      triggered: data.triggered || [],
+    };
+    state.counts = data.counts || { pending: 0, triggered: 0, new_today: 0 };
+    state.list = [...state.groups.pending, ...state.groups.triggered];
+    state.date = data.date;
+    state.generatedAt = data.generated_at || data.date;
+    $("#market-date").textContent = data.date;
+    $("#group-counts").textContent =
+      `待收回 ${state.counts.pending} · 已收回 ${state.counts.triggered} · 新增 ${state.counts.new_today}`;
+    renderList();
+  }
+
+  async function checkForUpdate() {
+    if (document.hidden || state.refreshing) return;
+    state.refreshing = true;
+    try {
+      const res = await fetch("/api/health", { cache: "no-store" });
+      if (!res.ok) return;
+      const health = await res.json();
+      if (health.date === state.date && (!health.generated_at || health.generated_at === state.generatedAt)) {
+        return;
+      }
+      const gres = await fetch("/api/groups", { cache: "no-store" });
+      if (!gres.ok) return;
+      const data = await gres.json();
+      const current = state.list[state.currentIndex]?.code;
+      state.cache.clear();
+      applyGroups(data);
+      const next = data.pending.concat(data.triggered).some((s) => s.code === current)
+        ? current
+        : (data.pending[0]?.code || data.triggered[0]?.code);
+      if (next) await selectStock(next);
+    } catch (err) {
+      // 静默失败，下一次检查再试
+    } finally {
+      state.refreshing = false;
+    }
+  }
+
   // ------------------------------------------------------------ init
 
   async function init() {
@@ -881,21 +928,16 @@
       const res = await fetch("/api/groups");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      state.groups = {
-        pending: data.pending || [],
-        triggered: data.triggered || [],
-      };
-      state.counts = data.counts || { pending: 0, triggered: 0, new_today: 0 };
-      state.list = [...state.groups.pending, ...state.groups.triggered];
-      $("#market-date").textContent = data.date;
-      $("#group-counts").textContent =
-        `待收回 ${state.counts.pending} · 已收回 ${state.counts.triggered} · 新增 ${state.counts.new_today}`;
-      renderList();
+      applyGroups(data);
       const hash = location.hash.replace("#", "");
       const first = state.list.find((s) => s.code === hash)
         ? hash
         : (state.groups.pending[0]?.code || state.groups.triggered[0]?.code);
       if (first) await selectStock(first);
+      setInterval(checkForUpdate, 60_000);
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) checkForUpdate();
+      });
     } catch (err) {
       showError(`初始化失败：${err.message}`);
     }
