@@ -609,6 +609,9 @@
       ? `待收回 · 第 ${(s.days_pending ?? 0) + 1} 天`
       : `已收回 · 观察 ${s.days_since_reclaim ?? 0} 天`;
     $("#detail-new").classList.toggle("hidden", !s.new_today);
+    $("#detail-hint").textContent = pending
+      ? `底分型 ${s.bottom_confirm_date} 已确认，等待收盘站上顶线 ${fmtPrice(s.top_price)}（还差 ${s.distance_to_top ?? "--"}%）`
+      : `已于 ${s.reclaim_date} 首次站上顶线 ${fmtPrice(s.top_price)}，观察第 ${(s.days_since_reclaim ?? 0) + 1} 天 / 共 15 天`;
   }
 
   function renderSummary(d) {

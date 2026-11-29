@@ -16,6 +16,9 @@ import math
 import mimetypes
 import os
 import sys
+from datetime import datetime, timezone
+from email.utils import format_datetime
+from xml.sax.saxutils import escape as xml_escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -165,6 +168,83 @@ class Payload:
     def legacy_payload(self) -> dict:
         stocks = self.pending + self.triggered
         return {"date": self.date, "count": len(stocks), "stocks": stocks}
+
+    def feed(self, base_url: str) -> str:
+        """RSS 2.0：每天只推送 new_today 的票，没有新增就推送一条更新摘要。"""
+        base = base_url.rstrip("/")
+        generated = self.data.get("generated_at")
+        try:
+            published = datetime.fromisoformat(generated) if generated else datetime.now(timezone.utc)
+        except ValueError:
+            published = datetime.now(timezone.utc)
+        if published.tzinfo is None:
+            published = published.replace(tzinfo=timezone.utc)
+        pub_date = format_datetime(published)
+
+        items = []
+        for row in self.pending + self.triggered:
+            if not row.get("new_today"):
+                continue
+            group = "待收回" if row.get("group") == "pending" else "已收回"
+            code = row.get("code", "")
+            name = row.get("name", "")
+            link = f"{base}/#{code}"
+            pct = row.get("pct")
+            pct_text = f"{pct:+.2f}%" if isinstance(pct, (int, float)) else "--"
+            if group == "待收回":
+                desc = (
+                    f"底分型已于 {row.get('bottom_confirm_date')} 确认，"
+                    f"等待收盘站上顶分型 {row.get('top_price')}（还差 {row.get('distance_to_top')}%）。"
+                    f"现价 {row.get('close')}（{pct_text}）。"
+                )
+            else:
+                desc = (
+                    f"已于 {row.get('reclaim_date')} 首次收回顶分型 {row.get('top_price')}，"
+                    f"进入 15 个交易日观察（第 {int(row.get('days_since_reclaim') or 0) + 1} 天）。"
+                    f"现价 {row.get('close')}（{pct_text}）。"
+                )
+            items.append({
+                "title": f"【{group}】{code} {name}",
+                "link": link,
+                "guid": f"{link}?date={self.date}",
+                "description": desc,
+                "pubDate": pub_date,
+            })
+
+        if not items:
+            counts = self.counts
+            items.append({
+                "title": f"DeepReversal 每日更新 · {self.date}",
+                "link": base,
+                "guid": f"{base}/?date={self.date}",
+                "description": (
+                    f"今日无新增。当前待收回 {counts.get('pending', 0)} 只，"
+                    f"已收回 {counts.get('triggered', 0)} 只。"
+                ),
+                "pubDate": pub_date,
+            })
+
+        parts = [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<rss version="2.0"><channel>',
+            f"<title>DeepReversal 底部背离观察池</title>",
+            f"<link>{xml_escape(base)}</link>",
+            "<description>底分型已确认（待收回）与已收回顶分型的 A 股观察池</description>",
+            "<language>zh-cn</language>",
+            f"<lastBuildDate>{pub_date}</lastBuildDate>",
+        ]
+        for item in items:
+            parts.extend([
+                "<item>",
+                f"<title>{xml_escape(item['title'])}</title>",
+                f"<link>{xml_escape(item['link'])}</link>",
+                f'<guid isPermaLink="false">{xml_escape(item["guid"])}</guid>',
+                f"<description>{xml_escape(item['description'])}</description>",
+                f"<pubDate>{item['pubDate']}</pubDate>",
+                "</item>",
+            ])
+        parts.append("</channel></rss>")
+        return "".join(parts)
 
     def detail(self, code: str) -> Optional[dict]:
         if code in self._detail_cache:
@@ -323,6 +403,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/groups":
             self._json(self.payload.list_payload())
             return
+        if path in ("/feed.xml", "/rss.xml"):
+            public = getattr(self.server, "public_url", "") or ""
+            if public:
+                base = public.rstrip("/")
+            else:
+                proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip()
+                host = self.headers.get("Host") or f"{self.server.server_address[0]}:{self.server.server_address[1]}"
+                base = f"{proto}://{host}".rstrip("/")
+            body = self.payload.feed(base).encode("utf-8")
+            self._send(body, "application/rss+xml; charset=utf-8")
+            return
         if path == "/api/stocks":
             self._json(self.payload.legacy_payload())
             return
@@ -358,6 +449,7 @@ def main() -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--date", default=None, help="out/reversal/<date>，默认最新")
+    parser.add_argument("--public-url", default=os.environ.get("DEEPREVERSAL_PUBLIC_URL", ""), help="RSS 里使用的公网地址")
     args = parser.parse_args()
 
     result_dir = (ROOT / "out" / "reversal" / args.date) if args.date else _latest_result_dir()
@@ -368,6 +460,7 @@ def main() -> int:
     Handler.payload = Payload(result_dir)
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     server.daemon_threads = True
+    server.public_url = args.public_url
     url = f"http://{args.host}:{args.port}"
     counts = Handler.payload.counts
     print(

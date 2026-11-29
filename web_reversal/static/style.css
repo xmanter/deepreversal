@@ -129,6 +129,34 @@ body {
   opacity: 0.75;
 }
 
+.group-hint {
+  padding: 0 16px 8px;
+  color: var(--faint);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.group-hint b {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.detail-hint {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.rss-link {
+  display: inline-block;
+  margin-left: 8px;
+  color: var(--gold);
+  text-decoration: none;
+}
+
+.rss-link:hover { text-decoration: underline; }
+
 .stock-list {
   flex: 1;
   overflow-y: auto;

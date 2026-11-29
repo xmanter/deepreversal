@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>底部背离反转 · 候选查看</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0e13'/%3E%3Cpath d='M6 23 L13 14 L18 19 L26 8' stroke='%23f0b90b' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="alternate" type="application/rss+xml" title="DeepReversal 观察池 RSS" href="/feed.xml">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -23,8 +24,15 @@
         <button data-tab="pending">待收回 <b id="tab-pending">--</b></button>
         <button data-tab="triggered">已收回 <b id="tab-triggered">--</b></button>
       </div>
+      <div class="group-hint">
+        <div><b>① 待收回</b>：底分型已确认，等收盘站上顶线</div>
+        <div><b>② 已收回</b>：已站上顶线，观察 15 个交易日</div>
+      </div>
       <div id="stock-list" class="stock-list"></div>
-      <div class="sidebar-foot">连续背离 ≥2 次 · 日线前复权 · 点击或 ← → 切换</div>
+      <div class="sidebar-foot">
+        连续背离 ≥2 次 · 日线前复权 · 点击或 ← → 切换
+        <a class="rss-link" href="/feed.xml" target="_blank" rel="noopener">RSS 订阅</a>
+      </div>
     </aside>
 
     <main class="main">
@@ -37,6 +45,7 @@
             <span id="detail-badge" class="badge">待收回</span>
             <span id="detail-new" class="badge new hidden">今日新增</span>
           </h1>
+          <div id="detail-hint" class="detail-hint">--</div>
         </div>
         <div class="nav-actions">
           <button id="prev-btn" class="ghost-btn" title="上一只（←）">← 上一只</button>

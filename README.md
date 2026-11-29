@@ -104,10 +104,37 @@ python web_reversal/server.py --port 8765
 - 60 / 120 / 180 根日 K 切换；
 - K 线、成交量、MACD、MA5/10/20；
 - H0、摆动点、连续背离、底分型、顶分型、收回线标注；
-- 十字线、tooltip、KLineCharts 自带的滚轮缩放和拖拽平移。
+- 十字线、tooltip、KLineCharts 自带的滚轮缩放和拖拽平移；
+- 侧栏直接解释两组含义：**待收回 = 底分型已确认、等收盘站上顶线**，
+  **已收回 = 已站上顶线、观察 15 个交易日**。
 
 `web_reversal/server.py` 只读 `out/reversal/latest/groups.json`，文件更新后 API 会自动重载，
 不需要重启。KLineCharts 使用本地 vendor 文件，不依赖 CDN。
+
+### RSS 订阅
+
+服务同时提供：
+
+```text
+http://<你的域名或IP>:8765/feed.xml
+```
+
+RSS 每天推送 **new_today** 的票：待收回会写“底分型已确认、还差多少站上顶线”，
+已收回会写“首次收回日、观察第几天”。如果当天没有新增，会推送一条更新摘要
+（当前两组数量），不会空 feed。
+
+在 Cloudflare Tunnel 后面时，RSS 里的链接会优先使用 `X-Forwarded-Proto` / `Host`；
+也可以显式指定公网地址：
+
+```bash
+DEEPREVERSAL_PUBLIC_URL=https://your.domain.com   python web_reversal/server.py --port 8765
+```
+
+或者：
+
+```bash
+python web_reversal/server.py --port 8765 --public-url https://your.domain.com
+```
 
 ### 4. 每日收盘后自动跑
 
@@ -158,7 +185,7 @@ sudo systemctl enable --now deepreversal-daily.timer
 daily_reversal.py          每日增量更新 + 两组输出
 scan_reversal.py           单次扫描入口（当前信号/诊断/报告）
 web_reversal/              本地查看器（stdlib server + KLineCharts）
-  server.py                /api/groups、/api/stock/<code>
+  server.py                /api/groups、/api/stock/<code>、/feed.xml
   static/                  分组页面、KLineCharts vendor
 src/
   reversal.py              ATR zigzag、下跌结构、连续背离、分型、信号
