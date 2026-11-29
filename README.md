@@ -44,9 +44,6 @@ A 股底部背离反转的**每日观察池**：收盘后增量更新行情，�
    收盘首次站上它才算收回。
 7. **观察期**：已收回收回后保留 15 个交易日；同一股票再次出信号不重复，但顺延到期日。
 
-> 关键修正：003041 在 2026-11-19 的 32.50 只是最后一段下跌里的小反弹，真正的顶是
-> 2026-11-12 的 34.98。项目里用的是后者，避免把中继反抽当成收回线。
-
 ## 快速开始
 
 ### 1. 环境
@@ -94,11 +91,15 @@ out/reversal/latest -> <交易日>       # 网页读取的稳定入口
 
 - `data/reversal/daily/<code>.pkl` 每只股票**最多保留最近 260 根 K 线**；
   增量合并后自动 `tail(260)`，超出的最早数据直接裁掉。
-- 每日更新不是只看“今天有没有新 K 线”：先比较缓存最后日期和市场最后日期。
-  **只要缓存落后，就从最后成功日期 +1 开始补齐**，哪怕今天是周末/节假日；
-  缓存已最新、只是当天 K 线未发布时才等待或跳过。
+- 每天先用**上证指数（000001.SH）**判断今天有没有新 K 线：一次请求即可，
+  不逐只检查 5000 多只股票，避免无谓请求和限流。
+- `out/reversal/state.json` 记录最后一次成功更新的市场日期：
+  - 指数最后日期 ≤ `last_success_date`：跳过行情更新；
+  - 指数最后日期 > `last_success_date`：说明停机/失败漏了数据，更新全市场，
+    每只股票从自己的最后日期 +1 增量补齐；
+  - 更新有失败股票时不推进 `last_success_date`，下次会重试。
 - 服务器重启由 `reversal-catchup.service` 在开机后检查一次：
-  缓存落后就补，已最新就跳过。
+  指数日期落后就补，已最新就跳过。
 - 回测用的 `data/reversal_3y` 是单独的 3 年数据目录，不受 260 根裁剪影响。
 
 ### 3. 打开网页
@@ -166,7 +167,7 @@ User=ubuntu
 WorkingDirectory=/home/ubuntu/apps/deepreversal
 Environment=TZ=Asia/Shanghai
 ExecStart=/home/ubuntu/apps/deepreversal/.venv/bin/python daily_reversal.py \
-  --workers 8 --skip-if-no-new --wait-minutes 15
+  --workers 8 --wait-minutes 15
 TimeoutStartSec=1800
 ```
 
@@ -204,7 +205,7 @@ User=ubuntu
 WorkingDirectory=/home/ubuntu/apps/deepreversal
 Environment=TZ=Asia/Shanghai
 ExecStart=/home/ubuntu/apps/deepreversal/.venv/bin/python daily_reversal.py \
-  --workers 8 --skip-if-no-new --wait-minutes 0
+  --workers 8 --wait-minutes 0
 TimeoutStartSec=1800
 
 [Install]
