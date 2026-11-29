@@ -1,0 +1,213 @@
+# DeepReversal
+
+A 股底部背离反转的**每日观察池**：收盘后增量更新行情，自动把股票分成
+「底分型已出、等待收回顶分型」和「已收回顶分型」两组，并在网页上标注当日新加入的票。
+
+![观察池页面](docs/screenshot.png)
+
+## 项目介绍
+
+这个项目不是自动交易策略，而是一个**选股 + 观察工具**。它解决的是：
+
+- 哪些股票在下跌末端出现了**连续 MACD 底背离**；
+- 哪些已经收出**底分型**，但还没有收回下跌途中的最后一个顶分型（待收回）；
+- 哪些已经**首次收回顶分型**（已收回），进入 15 个交易日观察；
+- 今天新进入两组的是哪些股票。
+
+每天的流程是：**抓当天日线 → 计算结构/背离/分型 → 生成两组 → 网页查看**。
+行情和计算结果全部落本地，重复打开页面不会重新请求数据源。
+
+## 两组状态
+
+| 组 | 条件 | 页面表现 |
+|---|---|---|
+| ① 待收回 | 连续底背离 + 底分型已确认 + 尚未收回最后一个 zigzag 顶分型 | 只画顶线，显示距顶线百分比、已等待天数 |
+| ② 已收回 | 已首次收盘站上顶分型 | 画收回线，保留 **15 个交易日**观察 |
+| 新加入 | 底分型确认日 = 最新交易日，或首次收回日 = 最新交易日 | 金色边框、名称旁「新」、详情页「今日新增」 |
+
+「待收回」不设固定到期日，只要底分型结构没被跌破、顶分型还没收回，就一直保留；
+一旦收回自动转入「已收回」，一旦跌破前低则从观察池移除。
+
+## 策略口径
+
+完整定义见 [docs/models/底部背离反转.md](docs/models/底部背离反转.md)。核心不是“跌得多”，
+而是“价格创新低、MACD 柱不再创新低”的**连续背离**：
+
+1. **数据**：东方财富前复权日线；结构看最近 250 个交易日，最新低点必须在最近 60 个交易日内。
+2. **ATR zigzag**：反向 `max(1.8 × ATR, 3.5%)` 才确认一个摆动高/低点。
+3. **下跌结构 H0**：最近一年里找最近的局部高点，要求 H0 之后摆动高点、低点依次下移；
+   至少 2 个更低高点、2 个更低低点。
+4. **连续底背离**：价格 LL，而摆动低点前后 **±2 个交易日**内的 `HIST = DIF - DEA`
+   最小值抬高；从最新一次往前数，默认至少 **2 次**。
+5. **底分型**：缠论包含关系合并后的底分型，右侧 K 线出现才确认。
+6. **上一个顶分型**：取背离低点之前**最后一个 zigzag 摆动高点**，不是末端小反抽；
+   收盘首次站上它才算收回。
+7. **观察期**：已收回收回后保留 15 个交易日；同一股票再次出信号不重复，但顺延到期日。
+
+> 关键修正：003041 在 2026-11-19 的 32.50 只是最后一段下跌里的小反弹，真正的顶是
+> 2026-11-12 的 34.98。项目里用的是后者，避免把中继反抽当成收回线。
+
+## 快速开始
+
+### 1. 环境
+
+推荐 conda：
+
+```bash
+conda env create -f environment.yml
+conda activate stock_reversal
+```
+
+或者 pip：
+
+```bash
+python -m venv .venv
+source .venv/bin/activate       # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+### 2. 每日更新
+
+```bash
+# 抓行情 + 重算两组；首次会自动补缺失历史
+python daily_reversal.py --workers 8
+
+# 只重算，不联网
+python daily_reversal.py --no-update
+
+# 只跑单次当前信号（旧入口）
+python scan_reversal.py scan
+```
+
+输出：
+
+```text
+data/reversal/daily/<code>.pkl      # 本地日线缓存
+out/reversal/<交易日>/groups.json    # 两组完整数据
+out/reversal/<交易日>/pending.csv
+out/reversal/<交易日>/triggered.csv
+out/reversal/<交易日>/groups.md
+out/reversal/latest -> <交易日>       # 网页读取的稳定入口
+```
+
+### 3. 打开网页
+
+```bash
+python web_reversal/server.py --port 8765
+# 浏览器打开 http://127.0.0.1:8765
+```
+
+页面支持：
+
+- 侧栏 **全部 / 待收回 / 已收回** 切换，按代码/名称搜索；
+- 上一只 / 下一只（← →）；
+- 60 / 120 / 180 根日 K 切换；
+- K 线、成交量、MACD、MA5/10/20；
+- H0、摆动点、连续背离、底分型、顶分型、收回线标注；
+- 十字线、tooltip、KLineCharts 自带的滚轮缩放和拖拽平移。
+
+`web_reversal/server.py` 只读 `out/reversal/latest/groups.json`，文件更新后 API 会自动重载，
+不需要重启。KLineCharts 使用本地 vendor 文件，不依赖 CDN。
+
+### 4. 每日收盘后自动跑
+
+Linux/systemd 示例（按自己的路径和用户改）：
+
+```ini
+# /etc/systemd/system/deepreversal-daily.service
+[Unit]
+Description=DeepReversal daily watchlist
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/apps/deepreversal
+Environment=TZ=Asia/Shanghai
+ExecStart=/home/ubuntu/apps/deepreversal/.venv/bin/python daily_reversal.py \
+  --workers 8 --skip-if-no-new --wait-minutes 15
+TimeoutStartSec=1800
+```
+
+```ini
+# /etc/systemd/system/deepreversal-daily.timer
+[Unit]
+Description=Run DeepReversal after A-share close
+
+[Timer]
+OnCalendar=Mon..Fri 09:30:00 UTC   # 17:30 CST
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now deepreversal-daily.timer
+```
+
+`--skip-if-no-new` 会先用 600519 探测当天是否已有 K 线：周末、节假日、数据未发布时直接跳过，
+避免对 5000 多只股票空跑请求。之后每天都是**增量**补最后一根，不会重抓全量历史。
+
+## 项目结构
+
+```text
+daily_reversal.py          每日增量更新 + 两组输出
+scan_reversal.py           单次扫描入口（当前信号/诊断/报告）
+web_reversal/              本地查看器（stdlib server + KLineCharts）
+  server.py                /api/groups、/api/stock/<code>
+  static/                  分组页面、KLineCharts vendor
+src/
+  reversal.py              ATR zigzag、下跌结构、连续背离、分型、信号
+  reversal_data.py         东方财富日线抓取 + 本地缓存 + 增量
+  structure.py             缠论包含合并 / 分型
+  watchlist.py             待收回 / 已收回 分组
+  reversal_chart.py        Pillow 静态图
+tests/test_reversal.py     核心口径测试
+docs/models/底部背离反转.md 权威策略定义
+```
+
+## 回测与验证（可选）
+
+这些脚本只用于研究，不参与每日更新：
+
+```bash
+# 观察池 size：3 年每日数量
+python backtest_watchlist.py --fetch --workers 8   # 首次下 5 年数据
+python backtest_watchlist.py --workers 8
+
+# 回踩顶分型买入：5 日限价单、止损前低、30 日 / 1:1.5
+python backtest_pullback.py --max-hold 30 --reward-ratio 1.5
+
+# 随机 3 胜 3 负复盘图
+python review_pullback_samples.py
+
+# MACD(close) vs MACD(log(close)) 对比
+python backtest_watchlist.py --macd-log --workers 8 --out out/watchlist_backtest_log
+python backtest_pullback.py --signals out/watchlist_backtest_log/watchlist_signals.csv \
+  --out out/pullback_backtest_log_30_10 --max-hold 30 --reward-ratio 1.0
+python compare_macd_log.py
+```
+
+最近一次（2023-11-27 ~ 2026-11-27）的结果：
+
+- 观察池 size：均值 32.0、中位 15、P90 81、最高 204（2024-10-08）、当前 24；
+- 30 日 / 1:1 回踩买入：胜率 52.5%，平均 +0.09R；
+- 30 日 / 1:1.5：胜率 46.7%，平均 +0.10R；
+- MACD(log close) 相对 close：胜率 +0.26pp、平均 R +0.009，统计上不显著。
+
+## 数据与限制
+
+- 数据源：东方财富 `push2his` 前复权日线；不保证接口长期稳定。
+- 本地缓存只保存日线，不保存分钟数据；节假日/停牌日没有 K 线。
+- 回测用当前仍上市的股票，未纳入已退市/历史 ST，存在幸存者偏差。
+- 回测未计交易成本、印花税、滑点；胜率/平均 R 都是毛值。
+- 这是选股与观察工具，不构成投资建议。任何信号都要人工复核量能、板块、公告和基本面。
+
+## 第三方
+
+KLineCharts 10.1.1，Apache-2.0；UMD 文件和许可证在
+`web_reversal/static/vendor/`。

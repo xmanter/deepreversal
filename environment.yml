@@ -1,0 +1,10 @@
+name: stock_reversal
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pandas>=2.2
+  - numpy>=1.26
+  - pyyaml
+  - pillow
+  - pytest>=8

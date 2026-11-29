@@ -1,0 +1,163 @@
+"""底部背离反转策略的核心口径测试。"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from src.reversal import (
+    Pivot,
+    ReversalConfig,
+    TrendInfo,
+    _clean_pivots,
+    _macd_extreme,
+    add_indicators,
+    atr_zigzag,
+    find_divergences,
+    find_prev_top,
+)
+from src.structure import Fractal
+
+
+def make_frame(closes: list[float]) -> pd.DataFrame:
+    close = np.asarray(closes, dtype=float)
+    return pd.DataFrame({
+        "date": pd.bdate_range("2025-01-02", periods=len(close)),
+        "code": "000001",
+        "open": close,
+        "high": close * 1.01,
+        "low": close * 0.99,
+        "close": close,
+        "volume": 10000,
+        "amount": 1e8,
+        "amplitude": 2.0,
+        "pct_chg": 0.0,
+        "change": 0.0,
+        "turnover": 1.0,
+    })
+
+
+def test_hist_is_dif_minus_dea():
+    frame = make_frame([10 + i * 0.1 for i in range(80)])
+    data = add_indicators(frame, ReversalConfig())
+    assert np.allclose(data["hist"], data["dif"] - data["dea"])
+    assert data["atr"].iloc[-1] > 0
+
+
+def test_log_macd_uses_log_close():
+    frame = make_frame([10 + i * 0.15 for i in range(100)])
+    data = add_indicators(frame, ReversalConfig(macd_log_price=True))
+    price = np.log(frame["close"].astype(float))
+    expected = (
+        price.ewm(span=12, adjust=False).mean()
+        - price.ewm(span=26, adjust=False).mean()
+    )
+    assert np.allclose(data["dif"], expected)
+    plain = add_indicators(frame, ReversalConfig())
+    assert not np.allclose(data["dif"], plain["dif"])
+
+
+def test_zigzag_alternates_and_marks_last_unconfirmed():
+    # 一段上涨 + 一段下跌，反向幅度足够触发 zigzag
+    closes = (
+        [10 + i * 0.35 for i in range(30)]
+        + [20.15 - i * 0.45 for i in range(30)]
+    )
+    frame = make_frame(closes)
+    data = add_indicators(frame, ReversalConfig(zigzag_atr=1.0, zigzag_min_pct=0.02))
+    pivots = atr_zigzag(data, ReversalConfig(zigzag_atr=1.0, zigzag_min_pct=0.02))
+    assert len(pivots) >= 2
+    kinds = [p.kind for p in pivots]
+    for a, b in zip(kinds, kinds[1:]):
+        assert a != b
+    assert pivots[-1].confirm_idx is None
+
+
+def test_clean_pivots_keeps_more_extreme_for_same_kind():
+    pivots = [
+        Pivot("H", 10, 10.0, 12, 1.0),
+        Pivot("H", 11, 11.0, 13, 1.0),
+        Pivot("L", 20, 5.0, 22, 1.0),
+        Pivot("L", 21, 4.0, 23, 1.0),
+    ]
+    cleaned = _clean_pivots(pivots)
+    assert [(p.kind, p.price) for p in cleaned] == [("H", 11.0), ("L", 4.0)]
+
+
+def test_macd_extreme_uses_plus_minus_two_bars():
+    frame = pd.DataFrame({
+        "date": pd.bdate_range("2025-01-02", periods=10),
+        "hist": [0.0, -1.0, -5.0, -2.0, -4.0, -0.5, -3.0, -1.5, -2.0, 0.0],
+        "dif": [0.0] * 10,
+    })
+    value, idx, _ = _macd_extreme(frame, 2, 2)
+    assert (value, idx) == (-5.0, 2)
+
+    # idx=4 的 ±2 窗口是 2..6，最小值仍是 idx=2 的 -5
+    value, idx, _ = _macd_extreme(frame, 4, 2)
+    assert (value, idx) == (-5.0, 2)
+
+
+def make_trend() -> TrendInfo:
+    h0 = Pivot("H", 5, 100.0, 8, 2.0)
+    highs = [Pivot("H", 15, 90.0, 18, 2.0), Pivot("H", 25, 80.0, 28, 2.0)]
+    lows = [
+        Pivot("L", 10, 70.0, 12, 2.0),
+        Pivot("L", 20, 60.0, 22, 2.0),
+        Pivot("L", 30, 50.0, None, 2.0),
+    ]
+    return TrendInfo(h0=h0, highs=highs, lows=lows, last_low=lows[-1], drawdown=0.5)
+
+
+def test_consecutive_divergence_requires_two_pairs():
+    frame = pd.DataFrame({
+        "date": pd.bdate_range("2025-01-02", periods=40),
+        "hist": np.zeros(40),
+        "dif": np.zeros(40),
+    })
+    # 三个低点：价格 70 -> 60 -> 50；HIST -5 -> -3 -> -1
+    for idx, value in ((10, -5.0), (20, -3.0), (30, -1.0)):
+        frame.loc[idx, "hist"] = value
+
+    pairs, count = find_divergences(frame, make_trend(), ReversalConfig())
+    assert len(pairs) == 2
+    assert all(p.is_divergence for p in pairs)
+    assert count == 2
+
+    # 第二对 HIST 反而创新低，连续计数从最新往前断掉
+    frame.loc[30, "hist"] = -6.0
+    pairs, count = find_divergences(frame, make_trend(), ReversalConfig())
+    assert len(pairs) == 2
+    assert pairs[0].is_divergence
+    assert not pairs[1].is_divergence
+    assert count == 0
+
+
+def test_default_requires_two_divergences():
+    assert ReversalConfig().min_divergences == 2
+
+
+def test_prev_top_uses_last_swing_high_before_low():
+    frame = pd.DataFrame({
+        "date": pd.bdate_range("2025-01-02", periods=40),
+        "atr": [2.0] * 40,
+    })
+    h0 = Pivot("H", 5, 100.0, 8, 2.0)
+    highs = [
+        Pivot("H", 15, 90.0, 18, 2.0),
+        Pivot("H", 25, 80.0, 28, 2.0),
+        # 低点之后才出现的反弹高点，不能拿来当收回线
+        Pivot("H", 35, 85.0, None, 2.0),
+    ]
+    lows = [
+        Pivot("L", 10, 70.0, 12, 2.0),
+        Pivot("L", 30, 50.0, None, 2.0),
+    ]
+    trend = TrendInfo(h0=h0, highs=highs, lows=lows, last_low=lows[-1], drawdown=0.5)
+    bottom = Fractal("bottom", 50.0, 30, 0)
+
+    top, reason = find_prev_top(frame, trend, bottom, ReversalConfig())
+    assert reason == ""
+    assert top is not None
+    assert top.idx == 25
+    assert top.price == 80.0

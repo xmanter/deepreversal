@@ -1,0 +1,11 @@
+.venv/
+.conda/
+.npm-cache/
+data/
+out/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.DS_Store
+*.log
