@@ -30,7 +30,6 @@ from src.reversal_data import (  # noqa: E402
     download_all,
     fetch_kline,
     fetch_universe,
-    load_cache,
     trim_cache,
 )
 from src.watchlist import build_groups  # noqa: E402
@@ -39,42 +38,75 @@ DATA = ROOT / "data" / "reversal"
 OUT = ROOT / "out" / "reversal"
 
 
-def needs_update(root: Path, day: str, wait_minutes: int = 0) -> bool:
-    """判断是否需要更新：优先补缓存落后，其次等当天 K 线发布。
-
-    - 缓存最后日期 < 市场最后日期：立即补，哪怕今天是周末/节假日；
-    - 缓存已是最新、但当天 K 线还没发布：最多等 wait_minutes；
-    - 缓存已是最新、当天 K 线已发布：不需要更新。
-    """
+def index_latest(day: str, wait_minutes: int = 0) -> pd.Timestamp | None:
+    """上证指数最后交易日；wait_minutes>0 时等当天 K 线发布。"""
     deadline = time.time() + max(0, wait_minutes) * 60
+    last = None
     while True:
         try:
-            beg = (pd.Timestamp(day) - pd.Timedelta(days=10)).strftime("%Y%m%d")
-            frame = fetch_kline("600519", beg, day, market=1, retries=2)
+            beg = (pd.Timestamp(day) - pd.Timedelta(days=15)).strftime("%Y%m%d")
+            # 000001 + market=1 是上证指数（不是平安银行）
+            frame = fetch_kline("000001", beg, day, market=1, retries=2)
             if not frame.empty:
-                market_last = pd.to_datetime(frame["date"]).max()
-                cache = load_cache("600519", root)
-                cache_last = pd.to_datetime(cache["date"]).max() if not cache.empty else None
-                if cache_last is None or cache_last < market_last:
-                    return True
-                if market_last >= pd.Timestamp(day):
-                    return False
+                last = pd.to_datetime(frame["date"]).max()
+                if last >= pd.Timestamp(day):
+                    return last
         except Exception as exc:  # noqa: BLE001
-            print(f"探测 {day} K线失败：{exc}", flush=True)
+            print(f"探测上证指数 {day} 失败：{exc}", flush=True)
         if time.time() >= deadline:
-            return False
+            return last
         time.sleep(60)
 
 
-def update_data(workers: int, root: Path, end: str) -> None:
+def read_state() -> pd.Timestamp | None:
+    path = OUT / "state.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return pd.Timestamp(data["last_success_date"])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def write_state(market_date: pd.Timestamp) -> None:
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "state.json").write_text(
+        json.dumps({
+            "last_success_date": pd.Timestamp(market_date).strftime("%Y-%m-%d"),
+            "updated_at": datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds"),
+        }, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def update_data(workers: int, root: Path, end: str, wait_minutes: int = 0) -> None:
     root.mkdir(parents=True, exist_ok=True)
+
+    # 只看上证指数：今天有没有新 K 线，一次请求就能知道。
+    # 先判断，避免在周末/节假日做无意义的 5000 只股票列表请求。
+    market_last = index_latest(end, wait_minutes)
+    if market_last is None:
+        print("无法获取上证指数，本次跳过行情更新", flush=True)
+        return
+    state_last = read_state()
+    if state_last is not None and market_last <= state_last:
+        print(
+            f"上证指数最后 {market_last:%Y-%m-%d}，上次已更新到 {state_last:%Y-%m-%d}，跳过",
+            flush=True,
+        )
+        return
+
     universe = fetch_universe()
     universe.to_pickle(root / "universe.pkl")
     universe.to_csv(root / "universe.csv", index=False, encoding="utf-8-sig")
     codes = universe["code"].tolist()
     markets = dict(zip(universe["code"], universe["market"]))
+
+    state_label = state_last.strftime("%Y-%m-%d") if state_last is not None else "无"
+    print(
+        f"上证指数最后 {market_last:%Y-%m-%d}；上次更新 {state_label}；增量更新 {len(codes)} 只",
+        flush=True,
+    )
     beg = (datetime.now() - pd.Timedelta(days=500)).strftime("%Y%m%d")
-    print(f"增量更新 {len(codes)} 只，起始 {beg}，结束 {end}", flush=True)
     stats = download_all(
         codes, root, beg, end,
         markets=markets,
@@ -83,10 +115,15 @@ def update_data(workers: int, root: Path, end: str) -> None:
         incremental=True,
         refresh_days=0,
         max_bars=260,
+        target_date=end,
     )
     print(f"行情更新：{stats}", flush=True)
     trim_cache(root, 260, verbose=True)
     build_meta(root)
+    if stats.get("failed", 0):
+        print("有股票更新失败，先不推进 last_success_date，下次会重试", flush=True)
+        return
+    write_state(market_last)
 
 
 def _fmt_rows(rows: list[dict]) -> pd.DataFrame:
@@ -177,7 +214,7 @@ def main() -> int:
     parser.add_argument("--root", default=str(DATA))
     parser.add_argument("--out", default=str(OUT))
     parser.add_argument("--no-update", action="store_true", help="不抓行情，只用现有缓存重算")
-    parser.add_argument("--skip-if-no-new", action="store_true", help="当天没有新 K 线就直接跳过")
+    parser.add_argument("--skip-if-no-new", action="store_true", help="兼容旧参数；现在由上证指数判断当天是否有新 K 线")
     parser.add_argument("--wait-minutes", type=int, default=0, help="等待当天 K 线发布的最长分钟数")
     parser.add_argument("--end", default=None, help="结束日期 YYYYMMDD，默认今天")
     args = parser.parse_args()
@@ -186,15 +223,7 @@ def main() -> int:
     end = args.end or datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d")
 
     if not args.no_update:
-        today = datetime.now(ZoneInfo("Asia/Shanghai"))
-        if args.skip_if_no_new:
-            if today.weekday() >= 5:
-                print(f"{today:%Y-%m-%d} 周末，跳过更新", flush=True)
-                return 0
-            if not needs_update(root, end, args.wait_minutes):
-                print(f"{today:%Y-%m-%d} 缓存已最新且没有当天 K 线，跳过更新", flush=True)
-                return 0
-        update_data(args.workers, root, end)
+        update_data(args.workers, root, end, args.wait_minutes)
 
     # --no-update 也执行一次裁剪，保证历史遗留缓存遵守 260 根上限
     trim_cache(root, 260, verbose=True)

@@ -242,6 +242,7 @@ def download_all(
     min_bars: int = 200,
     incremental: bool = False,
     max_bars: Optional[int] = None,
+    target_date: Optional[str] = None,
 ) -> Dict[str, int]:
     """批量下载并缓存。``incremental=True`` 时只补最后一根之后的数据。"""
     root = Path(out_dir)
@@ -252,6 +253,7 @@ def download_all(
     failed: List[str] = []
     lock = threading.Lock()
     cutoff = pd.Timestamp(end) - pd.Timedelta(days=refresh_days)
+    target = pd.Timestamp(target_date) if target_date else pd.Timestamp(end)
 
     def work(code: str) -> str:
         path = daily / f"{code}.pkl"
@@ -279,7 +281,9 @@ def download_all(
 
         fetch_beg = beg
         if incremental and old is not None and last_date is not None and len(old) >= min_bars:
-            if last_date >= pd.Timestamp(end):
+            # 只跟“市场最后日期”比，不跟自然日 end 比。
+            # 这样周末不会空跑，同时某只股票落后会被逐只补上。
+            if last_date >= target:
                 return "skipped"
             fetch_beg = (last_date + pd.Timedelta(days=1)).strftime("%Y%m%d")
 
