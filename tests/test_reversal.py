@@ -16,7 +16,7 @@ from src.reversal import (
     find_divergences,
     find_prev_top,
 )
-from src.reversal_data import trim_frame
+from src.reversal_data import merge_snapshot, trim_frame
 from src.structure import Fractal
 
 
@@ -51,6 +51,37 @@ def test_trim_frame_keeps_last_260_bars():
     assert len(trimmed) == 260
     assert trimmed["date"].iloc[0] == frame["date"].iloc[40]
     assert trimmed["date"].iloc[-1] == frame["date"].iloc[-1]
+
+
+def test_merge_snapshot_rescales_history_on_ex_date():
+    import tempfile
+    from pathlib import Path
+
+    import pandas as pd
+    from src.reversal_data import KLINE_SCHEMA
+
+    tmp_path = Path(tempfile.mkdtemp())
+    (tmp_path / "daily").mkdir()
+    old = pd.DataFrame([
+        {"date": "2026-11-26", "code": "000001", "open": 10, "high": 10.2,
+         "low": 9.8, "close": 10, "volume": 100, "amount": 1000,
+         "amplitude": 4, "pct_chg": 0, "change": 0, "turnover": 1},
+        {"date": "2026-11-27", "code": "000001", "open": 10, "high": 10.2,
+         "low": 9.8, "close": 10, "volume": 100, "amount": 1000,
+         "amplitude": 4, "pct_chg": 0, "change": 0, "turnover": 1},
+    ])
+    old[KLINE_SCHEMA].to_pickle(tmp_path / "daily" / "000001.pkl")
+    snapshot = pd.DataFrame([{
+        "date": "2026-11-30", "code": "000001", "open": 9.1, "high": 9.3,
+        "low": 9.0, "close": 9.2, "volume": 100, "amount": 920,
+        "amplitude": 3, "pct_chg": 2.2, "change": 0.2, "turnover": 1,
+        "prev_close": 9.0,
+    }])
+    stats = merge_snapshot(snapshot, tmp_path, pd.Timestamp("2026-11-27"))
+    merged = pd.read_pickle(tmp_path / "daily" / "000001.pkl")
+    assert stats["adjusted"] == 1
+    assert merged.iloc[-2]["close"] == 9.0
+    assert merged.iloc[-1]["close"] == 9.2
 
 
 def test_log_macd_uses_log_close():

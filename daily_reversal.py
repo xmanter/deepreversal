@@ -29,7 +29,10 @@ from src.reversal import ReversalConfig  # noqa: E402
 from src.reversal_data import (  # noqa: E402
     download_all,
     fetch_kline,
+    fetch_snapshot,
     fetch_universe,
+    load_cache,
+    merge_snapshot,
     trim_cache,
 )
 from src.watchlist import build_groups  # noqa: E402
@@ -38,23 +41,25 @@ DATA = ROOT / "data" / "reversal"
 OUT = ROOT / "out" / "reversal"
 
 
-def index_latest(day: str, wait_minutes: int = 0) -> pd.Timestamp | None:
-    """上证指数最后交易日；wait_minutes>0 时等当天 K 线发布。"""
+def index_latest(day: str, wait_minutes: int = 0):
+    """上证指数最后两个交易日；wait_minutes>0 时等当天 K 线发布。"""
     deadline = time.time() + max(0, wait_minutes) * 60
-    last = None
+    last = prev = None
     while True:
         try:
             beg = (pd.Timestamp(day) - pd.Timedelta(days=15)).strftime("%Y%m%d")
             # 000001 + market=1 是上证指数（不是平安银行）
             frame = fetch_kline("000001", beg, day, market=1, retries=2)
             if not frame.empty:
-                last = pd.to_datetime(frame["date"]).max()
+                dates = sorted(pd.to_datetime(frame["date"]).dt.normalize().unique())
+                last = pd.Timestamp(dates[-1])
+                prev = pd.Timestamp(dates[-2]) if len(dates) >= 2 else None
                 if last >= pd.Timestamp(day):
-                    return last
+                    return last, prev
         except Exception as exc:  # noqa: BLE001
             print(f"探测上证指数 {day} 失败：{exc}", flush=True)
         if time.time() >= deadline:
-            return last
+            return last, prev
         time.sleep(60)
 
 
@@ -82,11 +87,27 @@ def update_data(workers: int, root: Path, end: str, wait_minutes: int = 0) -> No
     root.mkdir(parents=True, exist_ok=True)
 
     # 只看上证指数：今天有没有新 K 线，一次请求就能知道。
-    # 先判断，避免在周末/节假日做无意义的 5000 只股票列表请求。
-    market_last = index_latest(end, wait_minutes)
+    market_last, prev_market = index_latest(end, wait_minutes)
+    if market_last is None:
+        try:
+            probe = fetch_snapshot(["000001"], {"000001": 1})
+            if not probe.empty:
+                market_last = pd.to_datetime(probe["date"]).max()
+                prev_market = None
+                print(f"指数改用新浪快照：{market_last:%Y-%m-%d}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"新浪指数兜底也失败：{exc}", flush=True)
     if market_last is None:
         print("无法获取上证指数，本次跳过行情更新", flush=True)
         return
+    if prev_market is None:
+        # 指数前一日拿不到（腾讯 WAF/东财 ban）时，用缓存里 600519 的最后日期。
+        # 正常日更时它就是上一交易日。
+        bench = load_cache("600519", root)
+        if not bench.empty:
+            prev_market = pd.to_datetime(bench["date"]).max().normalize()
+            print(f"指数前一日改用缓存：{prev_market:%Y-%m-%d}", flush=True)
+
     state_last = read_state()
     if state_last is not None and market_last <= state_last:
         print(
@@ -95,28 +116,54 @@ def update_data(workers: int, root: Path, end: str, wait_minutes: int = 0) -> No
         )
         return
 
-    universe = fetch_universe()
-    universe.to_pickle(root / "universe.pkl")
-    universe.to_csv(root / "universe.csv", index=False, encoding="utf-8-sig")
+    # 股票列表每天不变，优先用缓存；只有首次/缓存缺失才走东财 56 页。
+    cached = root / "universe.pkl"
+    if cached.exists():
+        universe = pd.read_pickle(cached)
+        print(f"使用缓存股票列表：{len(universe)} 只", flush=True)
+    else:
+        universe = fetch_universe()
+        universe.to_pickle(cached)
+        universe.to_csv(root / "universe.csv", index=False, encoding="utf-8-sig")
+    universe["code"] = universe["code"].astype(str).str.zfill(6)
     codes = universe["code"].tolist()
     markets = dict(zip(universe["code"], universe["market"]))
 
     state_label = state_last.strftime("%Y-%m-%d") if state_last is not None else "无"
     print(
-        f"上证指数最后 {market_last:%Y-%m-%d}；上次更新 {state_label}；增量更新 {len(codes)} 只",
+        f"上证指数最后 {market_last:%Y-%m-%d}；上次更新 {state_label}；股票 {len(codes)} 只",
         flush=True,
     )
     beg = (datetime.now() - pd.Timedelta(days=500)).strftime("%Y%m%d")
-    stats = download_all(
-        codes, root, beg, end,
-        markets=markets,
-        workers=workers,
-        interval=0.03,
-        incremental=True,
-        refresh_days=0,
-        max_bars=260,
-        target_date=end,
+
+    stats: dict = {}
+    # 只有「上次更新日 == 指数前一日」才是标准 1 天增量。
+    # 多日缺口必须逐只补，快照只补当天会留下空洞。
+    one_day = (
+        state_last is not None
+        and prev_market is not None
+        and pd.Timestamp(state_last).normalize() == pd.Timestamp(prev_market).normalize()
     )
+    if one_day:
+        try:
+            snapshot = fetch_snapshot(codes, markets)
+            snapshot = snapshot[snapshot["date"] == pd.Timestamp(market_last).normalize()]
+            if len(snapshot) >= int(len(codes) * 0.8):
+                stats = merge_snapshot(snapshot, root, prev_market, max_bars=260)
+                print(f"快照更新（{len(snapshot)} 只）：{stats}", flush=True)
+            else:
+                print(
+                    f"快照只拿到 {len(snapshot)}/{len(codes)} 只，保留旧数据，不逐只请求",
+                    flush=True,
+                )
+                return
+        except Exception as exc:  # noqa: BLE001
+            print(f"快照失败（{exc}），保留旧数据，不逐只请求", flush=True)
+            return
+    else:
+        print("不是标准 1 天增量，保留旧数据；请先补齐缺口再启用快照", flush=True)
+        return
+
     print(f"行情更新：{stats}", flush=True)
     trim_cache(root, 260, verbose=True)
     build_meta(root)
