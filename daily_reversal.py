@@ -83,7 +83,10 @@ def write_state(market_date: pd.Timestamp) -> None:
     )
 
 
-def update_data(workers: int, root: Path, end: str, wait_minutes: int = 0) -> None:
+def update_data(
+    workers: int, root: Path, end: str, wait_minutes: int = 0,
+    refresh_universe: bool = False,
+) -> None:
     root.mkdir(parents=True, exist_ok=True)
 
     # 只看上证指数：今天有没有新 K 线，一次请求就能知道。
@@ -121,10 +124,14 @@ def update_data(workers: int, root: Path, end: str, wait_minutes: int = 0) -> No
     if cached.exists():
         universe = pd.read_pickle(cached)
         print(f"使用缓存股票列表：{len(universe)} 只", flush=True)
-    else:
+    elif refresh_universe:
+        # 显式要求刷新时才访问东财列表；日更默认不碰东财。
         universe = fetch_universe()
         universe.to_pickle(cached)
         universe.to_csv(root / "universe.csv", index=False, encoding="utf-8-sig")
+    else:
+        print("缺少 universe.pkl；为避免东财限流，本次跳过。需要时用 --refresh-universe 显式刷新", flush=True)
+        return
     universe["code"] = universe["code"].astype(str).str.zfill(6)
     codes = universe["code"].tolist()
     markets = dict(zip(universe["code"], universe["market"]))
@@ -263,6 +270,7 @@ def main() -> int:
     parser.add_argument("--no-update", action="store_true", help="不抓行情，只用现有缓存重算")
     parser.add_argument("--skip-if-no-new", action="store_true", help="兼容旧参数；现在由上证指数判断当天是否有新 K 线")
     parser.add_argument("--wait-minutes", type=int, default=0, help="等待当天 K 线发布的最长分钟数")
+    parser.add_argument("--refresh-universe", action="store_true", help="显式刷新东财股票列表（默认只用缓存）")
     parser.add_argument("--end", default=None, help="结束日期 YYYYMMDD，默认今天")
     args = parser.parse_args()
 
@@ -270,7 +278,7 @@ def main() -> int:
     end = args.end or datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d")
 
     if not args.no_update:
-        update_data(args.workers, root, end, args.wait_minutes)
+        update_data(args.workers, root, end, args.wait_minutes, args.refresh_universe)
 
     # --no-update 也执行一次裁剪，保证历史遗留缓存遵守 260 根上限
     trim_cache(root, 260, verbose=True)
