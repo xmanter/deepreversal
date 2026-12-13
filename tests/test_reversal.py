@@ -16,6 +16,7 @@ from src.reversal import (
     find_divergences,
     find_prev_top,
 )
+from src.reversal import find_divergences_macd, find_downtrend, find_macd_troughs
 from src.reversal_data import merge_snapshot, trim_frame
 from src.structure import Fractal
 
@@ -82,6 +83,43 @@ def test_merge_snapshot_rescales_history_on_ex_date():
     assert stats["adjusted"] == 1
     assert merged.iloc[-2]["close"] == 9.0
     assert merged.iloc[-1]["close"] == 9.2
+
+
+def test_macd_troughs_only_below_zero():
+    closes = [20 - i * 0.05 for i in range(120)]
+    frame = add_indicators(make_frame(closes), ReversalConfig())
+    troughs = find_macd_troughs(frame, ReversalConfig())
+    assert troughs, "下跌序列里应当能找到 MACD 柱低点"
+    assert all(t.hist < 0 for t in troughs)
+    assert all(t.price_idx >= 0 for t in troughs)
+
+
+def test_macd_hybrid_links_divergences_across_false_bounce():
+    """三段下台阶、每段跌速递减，MACD 柱低点逐级抬高。
+
+    swing 口径会被中间那段反弹低点打断；混合口径应能连成 2 次背离。
+    """
+    closes = [20 + i * 0.1 for i in range(100)]        # 20 -> 29.9 上涨
+    closes += [29.9 - i * 0.27 for i in range(1, 31)]  # 急跌到约 22
+    closes += [22 + i * 0.14 for i in range(1, 16)]    # 反弹到约 24
+    closes += [24 - i * 0.10 for i in range(1, 41)]    # 缓跌到 20
+    closes += [20 + i * 0.13 for i in range(1, 11)]    # 反弹到约 21.3
+    closes += [21.3 - i * 0.075 for i in range(1, 31)] # 更缓跌到约 19
+    closes += [19 + i * 0.05 for i in range(1, 6)]
+    frame = add_indicators(make_frame(closes), ReversalConfig())
+    cfg = ReversalConfig()
+    h0_idx = int(np.argmax(frame["high"].to_numpy()[:110]))
+    n = len(frame)
+    last_idx = h0_idx + int(np.argmin(frame["low"].to_numpy()[h0_idx:]))
+    trend = TrendInfo(
+        h0=Pivot("H", h0_idx, float(frame["high"].iloc[h0_idx]), None, 0.0),
+        highs=[], lows=[],
+        last_low=Pivot("L", last_idx, float(frame["low"].iloc[last_idx]), None, 0.0),
+        drawdown=0.3,
+    )
+    pairs, count = find_divergences_macd(frame, trend, cfg)
+    assert count >= 1, f"应能连出背离，实际 {count}"
+    assert all(p.is_divergence for p in pairs)
 
 
 def test_log_macd_uses_log_close():

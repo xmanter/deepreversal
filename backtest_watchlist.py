@@ -189,6 +189,8 @@ def run_backtest(
     workers: int,
     limit: Optional[int] = None,
     macd_log: bool = False,
+    divergence_mode: str = "swing",
+    last_rise_min: float = 0.30,
 ) -> dict:
     universe = pd.read_pickle(root / "universe.pkl")
     universe["code"] = universe["code"].astype(str).str.zfill(6)
@@ -201,7 +203,11 @@ def run_backtest(
     ]
     if limit:
         codes = codes[:limit]
-    cfg = ReversalConfig(macd_log_price=macd_log)
+    cfg = ReversalConfig(
+        macd_log_price=macd_log,
+        divergence_mode=divergence_mode,
+        macd_last_rise_min=last_rise_min,
+    )
 
     calendar = _calendar(root, start, end)
     print(
@@ -503,6 +509,8 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--fetch", action="store_true", help="先下载 5 年全市场日线")
     parser.add_argument("--macd-log", action="store_true", help="MACD 使用 log(close)")
+    parser.add_argument("--divergence-mode", choices=["swing", "macd_hybrid"], default="swing")
+    parser.add_argument("--last-rise-min", type=float, default=0.30)
     args = parser.parse_args()
 
     if args.fetch:
@@ -529,6 +537,8 @@ def main() -> int:
         args.workers,
         args.limit,
         args.macd_log,
+        args.divergence_mode,
+        args.last_rise_min,
     )
     return 0
 

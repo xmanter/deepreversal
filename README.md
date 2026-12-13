@@ -38,8 +38,16 @@ A 股底部背离反转的**每日观察池**：收盘后增量更新行情，�
 2. **ATR zigzag**：反向 `max(1.8 × ATR, 3.5%)` 才确认一个摆动高/低点。
 3. **下跌结构 H0**：最近一年里找最近的局部高点，要求 H0 之后摆动高点、低点依次下移；
    至少 2 个更低高点、2 个更低低点。
-4. **连续底背离**：价格 LL，而摆动低点前后 **±2 个交易日**内的 `HIST = DIF - DEA`
-   最小值抬高；从最新一次往前数，默认至少 **2 次**。
+4. **连续底背离**：价格 LL，而低点前后 **±2 个交易日**内的 `HIST = DIF - DEA`
+   最小值抬高；从最新一次往前数，默认至少 **2 次**。取点有两种口径：
+
+   - `swing`（默认）：只在 ATR zigzag 摆动低点之间比较；
+   - `macd_hybrid`：最后一段用 zigzag 低点确认，之前各段直接在 MACD 柱上找低点，
+     跳过不构成背离的点。能补回“非摆动低点的 MACD 低点”，也不会被中继反弹的
+     假 swing low 打断链条（例如 000792 在 2026-10-30 的 21.45）。
+
+   两条判定取并集，`macd_hybrid` 不会比 `swing` 少信号；实测 3 年信号数
+   1562 → 3866，新增部分的 20 日破前低率 15.1%，略优于旧口径的 18.5%。
 5. **底分型**：缠论包含关系合并后的底分型，右侧 K 线出现才确认。
 6. **上一个顶分型**：取背离低点之前**最后一个 zigzag 摆动高点**，不是末端小反抽；
    收盘首次站上它才算收回。
@@ -68,7 +76,8 @@ pip install -r requirements.txt
 
 ```bash
 # 抓行情 + 重算两组；首次会自动补缺失历史
-python daily_reversal.py --workers 8
+python daily_reversal.py --workers 8              # swing 口径
+python daily_reversal.py --divergence-mode macd_hybrid   # 混合口径
 
 # 只重算，不联网
 python daily_reversal.py --no-update

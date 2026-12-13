@@ -33,6 +33,8 @@ __all__ = [
     "Signal",
     "add_indicators",
     "atr_zigzag",
+    "find_macd_troughs",
+    "find_divergences_macd",
     "find_downtrend",
     "evaluate",
     "scan_frame",
@@ -67,6 +69,19 @@ class ReversalConfig:
     macd_half_window: int = 2         # 摆动低点前后 ±2 天取 HIST 最小值
     min_divergences: int = 2          # 连续背离次数下限：至少两次背离
     min_divergence_hist: float = 0.0  # HIST 抬升的最小绝对值，0=严格大于
+
+    # 背离取点方式：
+    #   swing       —— 只在 ATR zigzag 摆动低点上比较（旧口径）
+    #   macd_hybrid —— 最后一段用 zigzag 低点，之前各段直接在 MACD 柱上找低点
+    divergence_mode: str = "swing"
+    macd_trough_half: int = 3         # MACD 柱局部低点的左右窗口
+    macd_trough_price_half: int = 2   # 取该低点前后 ±2 天的最低价作为对应价格
+    macd_trough_neg_only: bool = True # 只认 0 轴下方的柱低点
+    macd_trough_tol: float = 0.10     # 允许“柱低点基本持平”的相对容差
+    macd_last_rise_min: float = 0.15  # 最后一段必须真实抬高：HIST 改善 >= 前值绝对值的这个比例
+    min_chain_drawdown: float = 0.05  # 整条背离链（首个低点 → 最后低点）至少要跌这么多
+    min_total_drawdown: float = 0.20  # 放宽结构时，区间最高点 → 最新低点至少要跌这么多
+    macd_min_gap: int = 3             # 相邻柱低点的最小间隔
 
     # 底分型
     bottom_fractal_window: int = 6    # 低点之后多少根内出现底分型
@@ -105,6 +120,16 @@ class TrendInfo:
     lows: List[Pivot]
     last_low: Pivot
     drawdown: float
+
+
+@dataclass
+class MacdLow:
+    """MACD 柱的一个局部低点，以及它对应的价格低点。"""
+    idx: int              # HIST 柱低点下标
+    hist: float
+    dif: float
+    price: float          # 附近 K 线的最低价
+    price_idx: int        # 该最低价所在下标
 
 
 @dataclass
@@ -289,12 +314,20 @@ def find_downtrend(
     frame: pd.DataFrame,
     pivots: Sequence[Pivot],
     cfg: ReversalConfig | None = None,
+    relaxed: bool = False,
 ) -> Tuple[Optional[TrendInfo], str]:
-    """找最近的局部高点 H0，并验证 H0 之后到最新低点的 H/L 依次下移。"""
+    """找最近的局部高点 H0，并验证 H0 之后到最新低点的 H/L 依次下移。
+
+    ``relaxed=True`` 时不再要求 zigzag 高点/低点严格依次下移，只要求
+    H0 到最低点有足够回撤、最低点足够新且未被跌破。用于 macd_hybrid 口径：
+    下跌结构由 MACD 柱的低点序列自己证明，避免中继反弹的假 swing low 把结构打断。
+    """
     cfg = cfg or ReversalConfig()
     n = len(frame)
     if n < cfg.min_bars:
         return None, "K线不足"
+    if relaxed:
+        return _find_downtrend_relaxed(frame, pivots, cfg)
 
     # 只看最近一年；H0 至少要比最新低点早 min_bars_from_high 根
     recent_start = max(0, n - cfg.lookback_days)
@@ -374,6 +407,60 @@ def find_downtrend(
     return None, last_reason
 
 
+def _find_downtrend_relaxed(
+    frame: pd.DataFrame,
+    pivots: Sequence[Pivot],
+    cfg: ReversalConfig,
+) -> Tuple[Optional[TrendInfo], str]:
+    n = len(frame)
+    recent_start = max(0, n - cfg.lookback_days)
+    closes = frame["close"].to_numpy(dtype=float)
+    low_arr = frame["low"].to_numpy(dtype=float)
+
+    candidates = [
+        p for p in pivots
+        if p.kind == "H" and p.idx >= recent_start and p.idx <= n - 1 - cfg.min_bars_from_high
+    ]
+    last_reason = "没有满足条件的局部高点"
+    for h0 in reversed(candidates):
+        lows = [p for p in pivots if p.kind == "L" and p.idx > h0.idx]
+        if not lows:
+            last_reason = "H0 之后没有摆动低点"
+            continue
+        last_low = min(lows, key=lambda p: p.price)
+        if n - 1 - last_low.idx > cfg.recent_days:
+            last_reason = f"最新低点不在最近{cfg.recent_days}个交易日内"
+            continue
+        if last_low.idx - h0.idx < cfg.min_bars_from_high:
+            continue
+        if float(low_arr[last_low.idx:].min()) < last_low.price * 0.999:
+            last_reason = "最新低点之后又创新低"
+            continue
+        drawdown = (h0.price - last_low.price) / h0.price if h0.price > 0 else 0.0
+        if drawdown < cfg.min_drawdown:
+            last_reason = f"回撤不足 {cfg.min_drawdown:.0%}"
+            continue
+        # 只在真正的熊市结构里找底背离：区间最高点必须已经跌够，
+        # 否则上涨趋势中的一次浅回调也会被当成底部。
+        peak = float(frame["high"].to_numpy(dtype=float)[recent_start:].max())
+        total = (peak - last_low.price) / peak if peak > 0 else 0.0
+        if total < cfg.min_total_drawdown:
+            last_reason = f"区间总跌幅不足 {cfg.min_total_drawdown:.0%}"
+            continue
+        if float(closes[-1]) < last_low.price:
+            last_reason = "现价跌破最新低点"
+            continue
+        highs = [h0] + [
+            p for p in pivots if p.kind == "H" and h0.idx < p.idx <= last_low.idx
+        ]
+        lows_used = [p for p in lows if p.idx <= last_low.idx]
+        return TrendInfo(
+            h0=h0, highs=highs, lows=lows_used,
+            last_low=last_low, drawdown=drawdown,
+        ), ""
+    return None, last_reason
+
+
 # ------------------------------------------------------------------ 背离
 
 
@@ -424,6 +511,137 @@ def find_divergences(
         )
 
     # 从最新一次往前数连续背离
+    count = 0
+    for pair in reversed(pairs):
+        if pair.is_divergence:
+            count += 1
+        else:
+            break
+    return pairs, count
+
+
+def find_macd_troughs(
+    frame: pd.DataFrame,
+    cfg: ReversalConfig | None = None,
+) -> List[MacdLow]:
+    """找出 MACD 柱（HIST）的局部低点。
+
+    只在 0 轴下方找：0 轴上方的浅回踩不是“动能低点”，把它算进来会让
+    背离计数虚高。相邻很近的候选合并，保留更低的那一个。
+    """
+    cfg = cfg or ReversalConfig()
+    hist = frame["hist"].to_numpy(dtype=float)
+    dif = frame["dif"].to_numpy(dtype=float)
+    low = frame["low"].to_numpy(dtype=float)
+    n = len(hist)
+    half = max(1, cfg.macd_trough_half)
+    price_half = max(1, cfg.macd_trough_price_half)
+
+    candidates: List[int] = []
+    for j in range(half, n - half):
+        seg = hist[j - half:j + half + 1]
+        if not np.isfinite(seg).all():
+            continue
+        if hist[j] > seg.min() + 1e-12:
+            continue
+        if cfg.macd_trough_neg_only and hist[j] >= 0:
+            continue
+        candidates.append(j)
+
+    merged: List[int] = []
+    for j in candidates:
+        if merged and j - merged[-1] < cfg.macd_min_gap:
+            if hist[j] < hist[merged[-1]]:
+                merged[-1] = j
+            continue
+        merged.append(j)
+
+    out: List[MacdLow] = []
+    for j in merged:
+        lo = max(0, j - price_half)
+        hi = min(n - 1, j + price_half)
+        window = low[lo:hi + 1]
+        if not np.isfinite(window).all() or window.size == 0:
+            continue
+        k = int(np.argmin(window))
+        out.append(
+            MacdLow(
+                idx=j,
+                hist=float(hist[j]),
+                dif=float(dif[j]),
+                price=float(window[k]),
+                price_idx=lo + k,
+            )
+        )
+    return out
+
+
+def find_divergences_macd(
+    frame: pd.DataFrame,
+    trend: TrendInfo,
+    cfg: ReversalConfig | None = None,
+) -> Tuple[List[Divergence], int]:
+    """混合口径：最后一段锚定 zigzag 低点，之前的低点直接在 MACD 柱上找。
+
+    从最后一个低点往前回溯：只接受「价格更高、且与当前低点构成背离」的
+    MACD 柱低点，不构成背离的低点直接跳过。这样既不会漏掉不是 zigzag
+    摆动低点、但 MACD 柱确实创出低点的背离，也不会被中继反弹的假 swing low
+    打断整条链。
+    """
+    cfg = cfg or ReversalConfig()
+    last = trend.last_low
+    troughs = find_macd_troughs(frame, cfg)
+    last_hist, last_hist_idx, last_dif = _macd_extreme(frame, last.idx, cfg.macd_half_window)
+
+    def hist_rises(prev_hist: float, cur_hist: float, strict: bool) -> bool:
+        if strict:
+            return cur_hist > prev_hist + cfg.macd_last_rise_min * abs(prev_hist)
+        return cur_hist > prev_hist - cfg.macd_trough_tol * abs(prev_hist)
+
+    chain: List[MacdLow] = []
+    cur_price, cur_hist, cur_idx = last.price, last_hist, last.idx
+    for t in reversed(troughs):
+        if t.idx >= cur_idx - cfg.macd_min_gap:
+            continue
+        if t.idx <= trend.h0.idx:
+            continue
+        if len(frame) - 1 - t.idx > cfg.lookback_days:
+            continue
+        if t.price <= cur_price * 1.001:
+            continue
+        strict = not chain  # 第一条（最后一对）必须真实抬高
+        if not hist_rises(t.hist, cur_hist, strict):
+            continue
+        chain.append(t)
+        cur_price, cur_hist, cur_idx = t.price, t.hist, t.idx
+        if len(chain) >= 6:
+            break
+
+    if not chain:
+        return [], 0
+    span = (chain[-1].price - last.price) / chain[-1].price if chain[-1].price > 0 else 0.0
+    if span < cfg.min_chain_drawdown:
+        return [], 0
+
+    ordered = list(reversed(chain))
+    pairs: List[Divergence] = []
+    for prev, cur in zip(ordered[:-1], ordered[1:]):
+        pairs.append(Divergence(
+            low=Pivot("L", cur.price_idx, cur.price, None, 0.0),
+            prev_low=Pivot("L", prev.price_idx, prev.price, None, 0.0),
+            hist=cur.hist, hist_idx=cur.idx, dif=cur.dif,
+            prev_hist=prev.hist, prev_hist_idx=prev.idx, prev_dif=prev.dif,
+            is_divergence=True, price_ll=True,
+        ))
+    tail = ordered[-1]
+    pairs.append(Divergence(
+        low=last,
+        prev_low=Pivot("L", tail.price_idx, tail.price, None, 0.0),
+        hist=float(last_hist), hist_idx=int(last_hist_idx), dif=float(last_dif),
+        prev_hist=tail.hist, prev_hist_idx=tail.idx, prev_dif=tail.dif,
+        is_divergence=True, price_ll=True,
+    ))
+
     count = 0
     for pair in reversed(pairs):
         if pair.is_divergence:
@@ -557,7 +775,24 @@ def evaluate(
 
     pivots = atr_zigzag(data, cfg)
     diag["pivots"] = pivots
+    hybrid = cfg.divergence_mode == "macd_hybrid"
+
+    # 主判定：严格下跌结构 + swing 低点背离
     trend, reason = find_downtrend(data, pivots, cfg)
+    pairs: List[Divergence] = []
+    count = 0
+    if trend is not None:
+        pairs, count = find_divergences(data, trend, cfg)
+
+    # 混合判定：放宽结构 + 直接在 MACD 柱上找低点。
+    # 只在主判定不成立时启用，两条判定取并集，保证不会比旧口径更少。
+    if hybrid and count < cfg.min_divergences:
+        trend2, reason2 = find_downtrend(data, pivots, cfg, relaxed=True)
+        if trend2 is not None:
+            pairs2, count2 = find_divergences_macd(data, trend2, cfg)
+            if count2 > count:
+                trend, pairs, count, reason = trend2, pairs2, count2, ""
+
     if trend is None:
         diag.update(stage="trend", reason=reason)
         return None, diag
@@ -573,9 +808,8 @@ def evaluate(
         low_price=trend.last_low.price,
         low_idx=trend.last_low.idx,
         low_age=len(data) - 1 - trend.last_low.idx,
+        divergence_mode=cfg.divergence_mode,
     )
-
-    pairs, count = find_divergences(data, trend, cfg)
     diag.update(divergences=pairs, divergence_count=count)
     if not pairs or not pairs[-1].price_ll:
         diag.update(stage="ll", reason="最新低点没有创新低")
