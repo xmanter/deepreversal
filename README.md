@@ -243,12 +243,31 @@ web_reversal/              本地查看器（stdlib server + KLineCharts）
   static/                  分组页面、KLineCharts vendor
 src/
   reversal.py              ATR zigzag、下跌结构、连续背离、分型、信号
+  chan.py                  简化缠论：中枢 + MACD 面积力度背驰
   reversal_data.py         新浪批量快照 + 腾讯 qfq 兜底 + 本地缓存/增量
   structure.py             缠论包含合并 / 分型
   watchlist.py             待收回 / 已收回 分组
   reversal_chart.py        Pillow 静态图
 tests/test_reversal.py     核心口径测试
 docs/models/底部背离反转.md 权威策略定义
+```
+
+## 事件研究：A（底分型）vs B（收回顶分型）
+
+用 3 年 A 股数据把“底分型确认、尚未收回”（A）和“收回顶分型”（B）分开统计：
+
+| 组 | 样本 | 20 日均值 | 相对同日全市场 |
+|---|---:|---:|---:|
+| A 待收回 | 44,634 | +1.78% | **+0.90%** |
+| A + 中枢/力度 | 20,280 | +2.65% | **+1.64%** |
+| B 已收回 | 3,847 | +2.03% | **-1.01%** |
+
+结论：**买点 A 才有超额，B 是事后确认**；等收回顶分型时，超额已经消失。
+中枢 + MACD 面积力度（`chan_filter`）能进一步提高 A 的质量。
+
+```bash
+python backtest_events.py --workers 8      # A / B 事件
+python test_chan_filter.py --workers 8     # 中枢+力度过滤
 ```
 
 ## 回测与验证（可选）
