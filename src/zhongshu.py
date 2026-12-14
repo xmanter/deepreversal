@@ -26,7 +26,7 @@ class ZhongShu:
 
 
 @dataclass
-class ChanResult:
+class ZhongShuResult:
     ok: bool
     reason: str
     last_low: Optional[Pivot] = None
@@ -82,26 +82,26 @@ def macd_area(frame: pd.DataFrame, start_idx: int, end_idx: int, direction: str)
     return float(hist[hist > 0].sum())
 
 
-def chan_bottom_divergence(
+def zhongshu_bottom_divergence(
     frame: pd.DataFrame,
     pivots: Sequence[Pivot],
     cfg: ReversalConfig | None = None,
-) -> ChanResult:
+) -> ZhongShuResult:
     """判断最新一笔下跌是否对前一笔下跌构成背驰（价格新低 + 力度更弱）。"""
     cfg = cfg or ReversalConfig()
     lows = [p for p in pivots if p.kind == "L"]
     highs = [p for p in pivots if p.kind == "H"]
     if len(lows) < 2 or len(highs) < 2:
-        return ChanResult(False, "摆动点不足")
+        return ZhongShuResult(False, "摆动点不足")
 
     # 背驰低点 = 最近一段下跌里的最低摆动低点；之后更高的低点才是买2/底分型
-    recent = lows[-cfg.chan_max_lows:] if cfg.chan_max_lows > 0 else lows
+    recent = lows[-cfg.zhongshu_max_lows:] if cfg.zhongshu_max_lows > 0 else lows
     last_low = min(recent, key=lambda p: p.price)
     if lows.index(last_low) == 0:
-        return ChanResult(False, "低点不足")
+        return ZhongShuResult(False, "低点不足")
     last_candidates = [p for p in highs if p.idx < last_low.idx]
     if not last_candidates:
-        return ChanResult(False, "高点不足", last_low=last_low)
+        return ZhongShuResult(False, "高点不足", last_low=last_low)
     last_high = last_candidates[-1]
 
     downs = []
@@ -112,21 +112,21 @@ def chan_bottom_divergence(
 
     last_leg = next((leg for leg in downs if leg[1].idx == last_low.idx), None)
     if last_leg is None:
-        return ChanResult(False, "最新低点不是下跌笔终点", last_low=last_low)
+        return ZhongShuResult(False, "最新低点不是下跌笔终点", last_low=last_low)
     prevs = [leg for leg in downs
              if leg[1].idx < last_low.idx and leg[2] > 0 and leg[1].price > last_low.price]
     if not prevs:
-        return ChanResult(False, "没有可比较的前一笔下跌", last_low=last_low)
+        return ZhongShuResult(False, "没有可比较的前一笔下跌", last_low=last_low)
     prev_high, prev_low, area_prev = prevs[-1]
     area_last = last_leg[2]
 
     zss = find_zhongshu(pivots)
     if not zss:
-        return ChanResult(False, "没有中枢", last_low=last_low, prev_low=prev_low,
+        return ZhongShuResult(False, "没有中枢", last_low=last_low, prev_low=prev_low,
                           last_high=last_high, prev_high=prev_high)
 
     price_ll = last_low.price < prev_low.price
-    weaker = area_last < area_prev * (1.0 - cfg.chan_weaker_tol) if area_prev > 0 else False
+    weaker = area_last < area_prev * (1.0 - cfg.zhongshu_weaker_tol) if area_prev > 0 else False
     low_pos = pivots.index(last_low)
     last_zs = [z for z in zss if z.end < low_pos]
     leave = bool(last_zs and last_low.price < last_zs[-1].low)
@@ -141,7 +141,7 @@ def chan_bottom_divergence(
     else:
         reason = "下跌背驰"
 
-    return ChanResult(
+    return ZhongShuResult(
         ok, reason, last_low, prev_low, last_high, prev_high, zss,
         area_last, area_prev, price_ll, weaker,
     )

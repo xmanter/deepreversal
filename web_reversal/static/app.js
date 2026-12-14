@@ -138,7 +138,7 @@
           },
           {
             type: "text",
-            attrs: { x, y: y + 17, text: "底", align: "center", baseline: "middle" },
+            attrs: { x, y: y + 17, text: "底分型", align: "center", baseline: "middle" },
             styles: {
               color: C.green,
               size: 10,
@@ -437,6 +437,26 @@
       });
     }
 
+    // 笔：把相邻摆动点连起来
+    const strokes = (d.pivots || [])
+      .filter((p) => inRange(p.date))
+      .sort((a, b) => a.t - b.t);
+    for (let i = 1; i < strokes.length; i += 1) {
+      chart.createOverlay({
+        name: "segment",
+        paneId: "candle_pane",
+        lock: true,
+        needDefaultPointFigure: false,
+        needDefaultXAxisFigure: false,
+        needDefaultYAxisFigure: false,
+        points: [
+          { timestamp: dateTs(strokes[i - 1].date), value: strokes[i - 1].price },
+          { timestamp: dateTs(strokes[i].date), value: strokes[i].price },
+        ],
+        styles: { line: { color: "rgba(240,185,11,0.55)", size: 1, style: "dashed" } },
+      });
+    }
+
     if (d.bottom && inRange(d.bottom.date)) {
       chart.createOverlay({
         name: "fractalMark",
@@ -444,6 +464,25 @@
         lock: true,
         points: [{ timestamp: dateTs(d.bottom.date), value: d.bottom.price }],
       });
+      if (d.bottom.confirm_date && inRange(d.bottom.confirm_date)) {
+        chart.createOverlay({
+          name: "verticalStraightLine",
+          paneId: "candle_pane",
+          lock: true,
+          needDefaultPointFigure: false,
+          needDefaultXAxisFigure: false,
+          needDefaultYAxisFigure: false,
+          points: [{ timestamp: dateTs(d.bottom.confirm_date), value: d.bottom.price }],
+          styles: { line: { color: C.green, size: 1, style: "dashed" } },
+        });
+        chart.createOverlay({
+          name: "pointLabel",
+          paneId: "candle_pane",
+          lock: true,
+          points: [{ timestamp: dateTs(d.bottom.confirm_date), value: d.bottom.price }],
+          extendData: { text: "底分型确认", color: C.green, above: false },
+        });
+      }
     }
 
     for (const div of d.divergences || []) {
@@ -597,6 +636,7 @@
     $("#chart-empty").classList.add("hidden");
     renderHeader(d);
     renderSummary(d);
+    renderLogic(d);
     renderChain(d);
     renderNotes(d);
     loadChart(d);
@@ -690,6 +730,26 @@
         <div class="value ${c.cls || ""} ${c.small ? "small" : ""}">${c.value}</div>
         <div class="sub">${c.sub}</div>
       </div>`).join("");
+  }
+
+  function renderLogic(d) {
+    const el = $("#logic");
+    const l = d.logic;
+    if (!el) return;
+    if (!l || !l.stages) {
+      el.innerHTML = `<div style="padding:8px 0;color:var(--faint);font-size:12px">没有入选逻辑数据</div>`;
+      return;
+    }
+    const icons = { ok: "✓", pending: "…", warn: "!", fail: "✗" };
+    const rows = l.stages.map((s) => `
+      <div class="logic-row ${s.status || "fail"}">
+        <span class="logic-icon">${icons[s.status] || "·"}</span>
+        <div class="logic-main">
+          <div class="logic-title">${esc(s.label)}</div>
+          <div class="logic-detail">${esc(s.detail || "")}</div>
+        </div>
+      </div>`).join("");
+    el.innerHTML = rows;
   }
 
   function renderChain(d) {

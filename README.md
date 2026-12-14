@@ -133,7 +133,12 @@ python web_reversal/server.py --port 8765
 - 侧栏直接解释两组含义：**待收回 = 底分型已确认、等收盘站上顶线**，
   **已收回 = 已站上顶线、观察 15 个交易日**；
 - 页面每分钟检查一次 `/api/health`，发现数据日期/生成时间变化后自动重载列表和当前股票，
-  已打开的标签页不需要手动刷新。
+  已打开的标签页不需要手动刷新；
+- 个股详情里直接展示：
+  - **笔**：ATR zigzag 摆动点连线（金色虚线）；
+  - **底分型**：底分型标记 + 确认日竖线；
+  - **入选逻辑**：下跌结构 → 连续背离 → 底分型 → 顶分型 → 收回 → 中枢/力度的逐条检查；
+  - **中枢/力度**：中枢个数、前后两笔 MACD 面积、背驰判断。
 
 `web_reversal/server.py` 只读 `out/reversal/latest/groups.json`，文件更新后 API 会自动重载，
 不需要重启。KLineCharts 使用本地 vendor 文件，不依赖 CDN。
@@ -243,7 +248,7 @@ web_reversal/              本地查看器（stdlib server + KLineCharts）
   static/                  分组页面、KLineCharts vendor
 src/
   reversal.py              ATR zigzag、下跌结构、连续背离、分型、信号
-  chan.py                  简化缠论：中枢 + MACD 面积力度背驰
+  zhongshu.py              简化缠论：中枢 + MACD 面积力度背驰
   reversal_data.py         新浪批量快照 + 腾讯 qfq 兜底 + 本地缓存/增量
   structure.py             缠论包含合并 / 分型
   watchlist.py             待收回 / 已收回 分组
@@ -263,11 +268,11 @@ docs/models/底部背离反转.md 权威策略定义
 | B 已收回 | 3,847 | +2.03% | **-1.01%** |
 
 结论：**买点 A 才有超额，B 是事后确认**；等收回顶分型时，超额已经消失。
-中枢 + MACD 面积力度（`chan_filter`）能进一步提高 A 的质量。
+中枢 + MACD 面积力度（`zhongshu_filter`）能进一步提高 A 的质量。
 
 ```bash
 python backtest_events.py --workers 8      # A / B 事件
-python test_chan_filter.py --workers 8     # 中枢+力度过滤
+python test_zhongshu_filter.py --workers 8     # 中枢+力度过滤
 ```
 
 ## 回测与验证（可选）

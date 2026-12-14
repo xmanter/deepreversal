@@ -57,7 +57,7 @@
 
       <section class="chart-card">
         <div class="chart-head">
-          <div class="chart-title">日 K · 前复权 <span id="window-label"></span></div>
+          <div class="chart-title">日 K · 前复权 <span id="window-label"></span> <span class="chart-legend">金线=笔（ATR zigzag） · 绿圈=底分型 · 紫线=收回</span></div>
           <div class="chart-controls">
             <div class="range-group" id="range-group">
               <button data-range="60">60</button>
@@ -72,9 +72,14 @@
         </div>
       </section>
 
+      <section class="panel logic-panel">
+        <div class="panel-head">入选逻辑 <span>下跌结构 → 连续背离 → 底分型 → 收回</span></div>
+        <div id="logic" class="logic-grid"></div>
+      </section>
+
       <section class="bottom-grid">
         <div class="panel">
-          <div class="panel-head">结构链条 <span>H0 → 连续 LL → 底分型 → 收回</span></div>
+          <div class="panel-head">笔与结构链条 <span>H0 → 连续 LL → 底分型 → 收回</span></div>
           <div id="chain" class="chain"></div>
         </div>
         <div class="panel">

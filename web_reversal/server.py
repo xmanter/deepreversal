@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.reversal import ReversalConfig, add_indicators, evaluate  # noqa: E402
 from src.reversal_data import load_cache  # noqa: E402
+from src.zhongshu import zhongshu_bottom_divergence  # noqa: E402
 
 STATIC = Path(__file__).resolve().parent / "static"
 WINDOW_BARS = 180
@@ -146,6 +147,11 @@ class Payload:
             str(row["code"]): {**row, "group": "triggered"}
             for row in self.triggered
         })
+        cfg_data = data.get("config") or {}
+        self.cfg = ReversalConfig(
+            divergence_mode=cfg_data.get("divergence_mode", "macd_hybrid"),
+            zhongshu_filter=bool(cfg_data.get("zhongshu_filter", False)),
+        )
         self._mtime = os.stat(self.groups_path).st_mtime
         self._detail_cache.clear()
 
@@ -161,6 +167,7 @@ class Payload:
         return {
             "date": self.date,
             "counts": self.counts,
+            "config": self.data.get("config") or {},
             "pending": self.pending,
             "triggered": self.triggered,
         }
@@ -257,8 +264,8 @@ class Payload:
         if frame.empty:
             return {"summary": summary, "error": "本地没有该股票日线缓存"}
 
-        _, diag = evaluate(frame, CFG, code=code, name=summary.get("name", ""))
-        data = add_indicators(frame, CFG)
+        _, diag = evaluate(frame, self.cfg, code=code, name=summary.get("name", ""))
+        data = add_indicators(frame, self.cfg)
         for window in (5, 10, 20):
             data[f"ma{window}"] = data["close"].rolling(window).mean()
         start = max(0, len(data) - WINDOW_BARS)
@@ -344,6 +351,60 @@ class Payload:
                     "confirm_date": ct.strftime("%Y-%m-%d"),
                 }
 
+        # 中枢 + 力度（即使未开启过滤也展示，作为参考）
+        zr = None
+        pivots_all = diag.get("pivots") or []
+        if pivots_all:
+            zr = zhongshu_bottom_divergence(data, pivots_all, self.cfg)
+        zhongshu = None
+        if zr is not None:
+            zhongshu = {
+                "ok": bool(zr.ok),
+                "reason": zr.reason,
+                "count": len(zr.zhongshus or []),
+                "area_last": _num(zr.area_last, 4),
+                "area_prev": _num(zr.area_prev, 4),
+                "last_low_date": (
+                    dates.iloc[zr.last_low.idx].strftime("%Y-%m-%d")
+                    if zr.last_low is not None else None
+                ),
+                "last_low_price": _num(zr.last_low.price) if zr.last_low is not None else None,
+            }
+
+        def _stage(key, label, ok, detail, status=None):
+            return {"key": key, "label": label, "status": status or ("ok" if ok else "fail"),
+                    "detail": detail}
+
+        pending = summary.get("group") == "pending"
+        stages = [
+            _stage("trend", "下跌结构", bool(summary.get("h0_price")),
+                   f"H0 {summary.get('h0_date')} {summary.get('h0_price')} · 回撤 {summary.get('drawdown')}%"),
+            _stage("divergence", "连续底背离", int(summary.get("divergence_count") or 0) >= 2,
+                   f"连续 {summary.get('divergence_count')} 次"),
+            _stage("fractal", "底分型", bool(summary.get("bottom_confirm_date")),
+                   f"{summary.get('bottom_date')} 形成 · {summary.get('bottom_confirm_date')} 确认"),
+            _stage("top", "上一个顶分型", bool(summary.get("top_price")),
+                   f"{summary.get('top_date')} · {summary.get('top_price')}"),
+        ]
+        if pending:
+            stages.append(_stage("reclaim", "收回顶分型", False,
+                                 f"尚未收回，距顶线 {summary.get('distance_to_top')}%", "pending"))
+        else:
+            stages.append(_stage("reclaim", "收回顶分型", True,
+                                 f"已于 {summary.get('reclaim_date')} 收回，观察 {summary.get('days_since_reclaim')} 天"))
+        if zhongshu is not None:
+            stages.append(_stage("zhongshu", "中枢 / 力度", zhongshu["ok"],
+                                 f"中枢 {zhongshu['count']} 个 · 面积 {zhongshu['area_last']}/{zhongshu['area_prev']} · {zhongshu['reason']}",
+                                 "ok" if zhongshu["ok"] else "warn"))
+
+        logic = {
+            "group": summary.get("group"),
+            "stage": diag.get("stage"),
+            "reason": diag.get("reason"),
+            "stages": stages,
+            "zhongshu": zhongshu,
+        }
+
         payload = {
             "summary": summary,
             "bars": _bars(data, start),
@@ -355,6 +416,7 @@ class Payload:
             "top": top,
             "bottom": bottom,
             "reclaim": reclaim,
+            "logic": logic,
             "window": {
                 "bars": len(data) - start,
                 "start": dates.iloc[start].strftime("%Y-%m-%d"),

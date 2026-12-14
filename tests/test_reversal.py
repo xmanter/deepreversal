@@ -18,7 +18,7 @@ from src.reversal import (
 )
 from src.reversal import find_divergences_macd, find_downtrend, find_macd_troughs
 from src.reversal_data import merge_snapshot, trim_frame
-from src.chan import find_zhongshu, macd_area
+from src.zhongshu import find_zhongshu, macd_area
 from src.structure import Fractal
 
 
