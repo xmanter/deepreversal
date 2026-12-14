@@ -271,6 +271,7 @@ def main() -> int:
     parser.add_argument("--skip-if-no-new", action="store_true", help="兼容旧参数；现在由上证指数判断当天是否有新 K 线")
     parser.add_argument("--wait-minutes", type=int, default=0, help="等待当天 K 线发布的最长分钟数")
     parser.add_argument("--refresh-universe", action="store_true", help="显式刷新东财股票列表（默认只用缓存）")
+    parser.add_argument("--chan-filter", action="store_true", help="额外交给中枢+MACD面积力度背驰过滤")
     parser.add_argument(
         "--divergence-mode", choices=["swing", "macd_hybrid"], default="swing",
         help="背离取点：swing=只在 zigzag 低点比较（默认）；macd_hybrid=最后一段用 zigzag，之前用 MACD 柱低点",
@@ -286,7 +287,7 @@ def main() -> int:
 
     # --no-update 也执行一次裁剪，保证历史遗留缓存遵守 260 根上限
     trim_cache(root, 260, verbose=True)
-    cfg = ReversalConfig(divergence_mode=args.divergence_mode)
+    cfg = ReversalConfig(divergence_mode=args.divergence_mode, chan_filter=args.chan_filter)
     signals, diags, stats = scan(cfg, root=root, out_dir=out, progress=True)
     groups = build_groups(diags, stats["market_date"], watch_days=15)
     target = out / stats["market_date"].strftime("%Y-%m-%d")

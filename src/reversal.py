@@ -81,6 +81,9 @@ class ReversalConfig:
     macd_last_rise_min: float = 0.15  # 最后一段必须真实抬高：HIST 改善 >= 前值绝对值的这个比例
     min_chain_drawdown: float = 0.05  # 整条背离链（首个低点 → 最后低点）至少要跌这么多
     min_total_drawdown: float = 0.20  # 放宽结构时，区间最高点 → 最新低点至少要跌这么多
+    chan_weaker_tol: float = 0.0      # 背驰力度至少弱多少，0=只要小于前一笔
+    chan_max_lows: int = 8            # 回溯最近多少个摆动低点找背驰低点
+    chan_filter: bool = False         # 额外要求：中枢 + MACD 面积力度背驰
     macd_min_gap: int = 3             # 相邻柱低点的最小间隔
 
     # 底分型
@@ -817,6 +820,18 @@ def evaluate(
     if count < cfg.min_divergences:
         diag.update(stage="divergence", reason=f"连续底背离次数不足（{count}）")
         return None, diag
+
+    if cfg.chan_filter:
+        from .chan import chan_bottom_divergence
+        cr = chan_bottom_divergence(data, pivots, cfg)
+        diag.update(
+            chan_ok=cr.ok, chan_reason=cr.reason,
+            chan_zhongshu=len(cr.zhongshus or []),
+            chan_area_last=cr.area_last, chan_area_prev=cr.area_prev,
+        )
+        if not cr.ok:
+            diag.update(stage="chan", reason=cr.reason)
+            return None, diag
 
     bottom, confirm, reason = find_bottom_fractal(
         data, trend.last_low, cfg, merged=merged, bottoms=bottoms

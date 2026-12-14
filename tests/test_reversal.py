@@ -18,6 +18,7 @@ from src.reversal import (
 )
 from src.reversal import find_divergences_macd, find_downtrend, find_macd_troughs
 from src.reversal_data import merge_snapshot, trim_frame
+from src.chan import find_zhongshu, macd_area
 from src.structure import Fractal
 
 
@@ -120,6 +121,28 @@ def test_macd_hybrid_links_divergences_across_false_bounce():
     pairs, count = find_divergences_macd(frame, trend, cfg)
     assert count >= 1, f"应能连出背离，实际 {count}"
     assert all(p.is_divergence for p in pairs)
+
+
+def test_find_zhongshu_three_overlapping_segments():
+    pivots = [
+        Pivot("H", 0, 30.0, None, 0.0),
+        Pivot("L", 2, 25.0, None, 0.0),
+        Pivot("H", 4, 29.0, None, 0.0),
+        Pivot("L", 6, 26.0, None, 0.0),
+        Pivot("H", 8, 28.0, None, 0.0),
+        Pivot("L", 10, 27.0, None, 0.0),
+    ]
+    zss = find_zhongshu(pivots)
+    assert zss
+    assert zss[0].low == 26.0
+    assert zss[0].high == 29.0
+
+
+def test_macd_area_counts_negative_hist():
+    frame = make_frame([10.0] * 20)
+    frame["hist"] = [0.0] * 10 + [-1.0, -2.0, 1.0] + [0.0] * 7
+    assert macd_area(frame, 10, 12, "down") == 3.0
+    assert macd_area(frame, 10, 12, "up") == 1.0
 
 
 def test_log_macd_uses_log_close():

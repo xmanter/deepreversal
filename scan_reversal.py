@@ -412,7 +412,7 @@ def write_outputs(
     for key in (
         "lookback_days", "recent_days", "zigzag_atr", "zigzag_min_pct",
         "min_lower_highs", "min_lower_lows", "min_drawdown",
-        "macd_half_window", "min_divergences", "max_signal_age", "divergence_mode",
+        "macd_half_window", "min_divergences", "max_signal_age", "divergence_mode", "chan_filter",
         "max_days_low_to_reclaim", "top_min_prom_atr", "top_min_prom_pct",
     ):
         if hasattr(cfg, key):
@@ -569,7 +569,7 @@ def build_config(args: argparse.Namespace) -> ReversalConfig:
     for key in (
         "lookback_days", "recent_days", "min_bars", "zigzag_atr", "zigzag_min_pct",
         "min_lower_highs", "min_lower_lows", "min_drawdown", "min_bars_from_high",
-        "macd_half_window", "min_divergences", "max_signal_age", "divergence_mode",
+        "macd_half_window", "min_divergences", "max_signal_age", "divergence_mode", "chan_filter",
         "max_days_low_to_reclaim", "top_min_prom_atr", "top_min_prom_pct",
     ):
         value = getattr(args, key, None)
@@ -596,6 +596,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_scan.add_argument("--zigzag-atr", type=float, default=None)
     p_scan.add_argument("--divergence-mode", choices=["swing", "macd_hybrid"], default=None,
                         help="背离取点：swing=只在 zigzag 低点比较；macd_hybrid=最后一段用 zigzag，之前用 MACD 柱低点")
+    p_scan.add_argument("--chan-filter", action="store_true", help="额外交给中枢+MACD面积力度背驰过滤")
     p_scan.add_argument("--zigzag-min-pct", type=float, default=None)
     p_scan.add_argument("--recent-days", type=int, default=None)
     p_scan.add_argument("--max-signal-age", type=int, default=None)
